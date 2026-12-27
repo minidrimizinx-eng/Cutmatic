@@ -2,13 +2,16 @@ const { app, BrowserWindow, ipcMain, dialog, protocol, shell } = require('electr
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 
 const { createBackend } = require('./backend');
 
 app.setPath('userData', path.join(os.tmpdir(), 'corta-rapido-profile'));
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 protocol.registerSchemesAsPrivileged([{ scheme: 'corta-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const backend = createBackend({ desktop: true });
+const importStreams = new Map();
 let window;
 
 
@@ -34,8 +37,36 @@ app.whenReady().then(() => {
     return backend.import(result.filePaths[0]);
   });
   ipcMain.handle('import-path', (_, file) => { if (typeof file !== 'string' || !fs.existsSync(file)) throw new Error('Arquivo não encontrado.'); return backend.import(file); });
-  ipcMain.handle('import-bytes', (_, name, data) => { const dir = require('./engine').tempDir(); const safe = String(name || 'video.mp4').replace(/[\\/]/g, '_'); const file = path.join(dir, safe); fs.writeFileSync(file, Buffer.from(data)); return backend.import(file, safe); });
+  ipcMain.handle('import-stream-start', (_, name) => {
+    const dir = require('./engine').tempDir();
+    const safe = String(name || 'video.mp4').replace(/[\\/]/g, '_');
+    const file = path.join(dir, safe), fd = fs.openSync(file, 'w'), id = crypto.randomUUID();
+    importStreams.set(id, { id, dir, file, fd, name: safe });
+    return id;
+  });
+  ipcMain.handle('import-stream-write', (_, id, data) => {
+    const item = importStreams.get(id);
+    if (!item) throw new Error('Importação não encontrada.');
+    const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    let written = 0;
+    while (written < buffer.length) written += fs.writeSync(item.fd, buffer, written, buffer.length - written);
+    return true;
+  });
+  ipcMain.handle('import-stream-finish', async (_, id) => {
+    const item = importStreams.get(id);
+    if (!item) throw new Error('Importação não encontrada.');
+    importStreams.delete(id); fs.closeSync(item.fd);
+    try { return await backend.import(item.file, item.name, { dir: item.dir }); }
+    catch (error) { fs.rmSync(item.dir, { recursive: true, force: true }); throw error; }
+  });
+  ipcMain.handle('import-stream-abort', (_, id) => {
+    const item = importStreams.get(id);
+    if (!item) return true;
+    importStreams.delete(id); fs.closeSync(item.fd); fs.rmSync(item.dir, { recursive: true, force: true });
+    return true;
+  });
   ipcMain.handle('demo', () => backend.demo());
+  ipcMain.handle('prepare-preview', (_, id) => backend.preparePreview(id));
   ipcMain.handle('analyze', (_, id, options) => backend.analyze(id, options));
   ipcMain.handle('thumbnails', (_, id, count) => backend.thumbnails(id, count));
   ipcMain.handle('save-dialog', async (_, name) => {

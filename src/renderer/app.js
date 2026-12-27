@@ -6,11 +6,11 @@ const api = window.cortaAPI || (() => {
     const res = await fetch(url, data === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     const result = await res.json(); if (!res.ok) throw new Error(result.error || 'Não foi possível concluir a operação.'); return result;
   }
-  return { isDesktop: false, demo: () => request('/api/demo'), openVideo: async () => { $('#file-input').click(); return null; }, analyze: (id, options) => request('/api/analyze', { id, options }), thumbnails: (id, count) => request('/api/thumbnails', { id, count }), mediaUrl: id => `/api/media/${id}`, posterUrl: id => `/api/poster/${id}`, thumbnailUrl: (id, index) => `/api/thumb/${id}/${index}`, export: (id, options) => request('/api/export', { id, options }), job: id => request(`/api/job/${id}`), download: id => { const a = document.createElement('a'); a.href = `/api/download/${id}`; a.download = ''; a.click(); }, reveal: id => { const a = document.createElement('a'); a.href = `/api/download/${id}`; a.download = ''; a.click(); } };
+  return { isDesktop: false, demo: () => request('/api/demo'), openVideo: async () => { $('#file-input').click(); return null; }, preparePreview: id => request('/api/prepare-preview', { id }), analyze: (id, options) => request('/api/analyze', { id, options }), thumbnails: (id, count) => request('/api/thumbnails', { id, count }), mediaUrl: id => `/api/media/${id}`, posterUrl: id => `/api/poster/${id}`, thumbnailUrl: (id, index) => `/api/thumb/${id}/${index}`, export: (id, options) => request('/api/export', { id, options }), job: id => request(`/api/job/${id}`), download: id => { const a = document.createElement('a'); a.href = `/api/download/${id}`; a.download = ''; a.click(); }, reveal: id => { const a = document.createElement('a'); a.href = `/api/download/${id}`; a.download = ''; a.click(); } };
 })();
 const state = { meta: null, cuts: [], manual: [], waveform: [], thumbs: [], selection: null, fastRegions: [], current: 0, mode: 'result', zoom: 1, snap: true, playing: false, muted: false, history: [], future: [], loading: false, quality: 'high', padding: .08, options: { silence: true, speech: true, speechThreshold: .4, threshold: -35, minSilence: .5, padding: .08, fade: false, fadeThreshold: -28, fadeMin: .4, bass: false, bassThreshold: -34, bassMin: .4, fast: false, fastSpeed: 1.5, fastMin: .15, fastRegions: [] } };
 const video = $('#video');
-let toastTimer, analyzeTimer, drag = null, exportJob = null, exportTimer = null, importToken = 0;
+let toastTimer, analyzeTimer, drag = null, exportJob = null, exportTimer = null, importToken = 0, activeImportStream = null;
 let timingCache = null, playbackFrame = 0, playbackUiAt = 0, playbackSkip = null;
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const duration = () => state.meta?.duration || 24;
@@ -64,7 +64,7 @@ function renderTimeline() {
   const steps = Math.max(4, Math.round(8*state.zoom)); $('#ruler').innerHTML = Array.from({length:steps+1},(_,i) => `<span style="left:${i/steps*100}%">${format(d*i/steps)}</span>`).join('');
   const list = allCuts().filter(c => c.enabled !== false); const overlays = list.map((c,i) => `<div class="cut-region ${c.type}" style="left:${c.start/d*100}%;width:${(c.end-c.start)/d*100}%"><span>${String(i+1).padStart(2,'0')}</span></div>`).join(''); $('#video-cuts').innerHTML = overlays; $('#audio-cuts').innerHTML = overlays;
   $('#fast-regions').innerHTML = state.options.fast ? state.fastRegions.map(r => `<div class="fast-region" style="left:${r.start/d*100}%;width:${(r.end-r.start)/d*100}%"><span>${String(r.speed).replace('.',',')}×</span></div>`).join('') : '';
-  const values = state.meta?.hasAudio === false ? Array(220).fill(.02) : state.waveform.length ? state.waveform : Array.from({length:220},(_,i) => { const t=i/220*d; return [4.3,9.1,13.9,18.6,23.3].some(x => t>x && t<x+.7) ? .03 : .2+Math.abs(Math.sin(i*1.7)*Math.cos(i*.23))*.5; });
+  const values = state.waveform.length ? state.waveform : Array(220).fill(.02);
   $('#waveform').innerHTML = `<path class="waveform-shape" d="${waveformPath(values)}"></path><path class="waveform-core" d="${waveformPath(values,.52)}"></path><line class="waveform-center" x1="0" y1="32" x2="1000" y2="32"></line>`;
   renderSelection(); renderPlayhead();
 }
@@ -114,16 +114,32 @@ function setPlaying(playing) {
   state.playing=playing; $('#play').innerHTML=icon(playing?'pause':'play',19); $('#play').classList.toggle('playing',playing); $('#play').setAttribute('aria-label',playing?'Pausar':'Reproduzir'); $('#big-play').hidden=playing;
   if (playing) schedulePlayback(); else { cancelPlayback(); renderPlayhead(); }
 }
-function play() {
+async function play() {
   if (!state.meta) return;
-  if (video.paused) {
-    if (state.current>=duration()-.05) seek(0);
-    if (state.mode === 'result') { const cut = getTiming().cuts.find(c => state.current >= c.start && state.current < c.end - .005); if (cut) { seek(cut.end); playbackSkip = cut.end; } }
-    const speed = state.mode === 'result' ? speedAt(state.current) : 1;
-    if (Math.abs(video.playbackRate-speed)>.001) video.playbackRate = speed;
-    setText('#preview-speed', `${String(speed).replace('.',',')}×`);
-    video.play().then(schedulePlayback).catch(() => toast('Não foi possível reproduzir este vídeo. Tente importar novamente.',true));
-  } else video.pause();
+  if (!video.paused) { video.pause(); return; }
+  const metaId=state.meta.id;
+  if (state.meta.needsProxy && !state.meta.previewReady) {
+    if (state.preparingPreview) return;
+    state.preparingPreview=true; status('Preparando prévia…',true);
+    try {
+      const result=await api.preparePreview(metaId);
+      if (state.meta?.id!==metaId) return;
+      state.meta={...state.meta,previewReady:true,previewUrl:result.url};
+      video.src=result.url; video.preload='auto'; video.load(); seek(state.current);
+      status('Prévia pronta');
+    } catch(e) {
+      toast('Não foi possível preparar a prévia deste formato. Tente exportar o original.',true); status('Não foi possível preparar a prévia');
+    } finally {
+      if (state.meta?.id===metaId) state.preparingPreview=false;
+    }
+    if (state.meta?.id!==metaId || !state.meta.previewReady) return;
+  }
+  if (state.current>=duration()-.05) seek(0);
+  if (state.mode === 'result') { const cut = getTiming().cuts.find(c => state.current >= c.start && state.current < c.end - .005); if (cut) { seek(cut.end); playbackSkip = cut.end; } }
+  const speed = state.mode === 'result' ? speedAt(state.current) : 1;
+  if (Math.abs(video.playbackRate-speed)>.001) video.playbackRate = speed;
+  setText('#preview-speed', `${String(speed).replace('.',',')}×`); video.preload='auto';
+  video.play().then(schedulePlayback).catch(() => toast('Não foi possível reproduzir este vídeo. Tente importar novamente.',true));
 }
 function setZoom(z) { state.zoom=clamp(z,1,4); $('#zoom').value=state.zoom; renderTimeline(); }
 function setSelection(a,b) { if (!state.meta) return; const start=clamp(Math.min(a,b),0,duration()),end=clamp(Math.max(a,b),0,duration()); if (end-start<.05) return; state.selection={start,end}; renderSelection(); }
@@ -133,24 +149,29 @@ function restoreAll() { snapshot(); state.cuts.forEach(c=>c.enabled=false); stat
 async function analyze(notify=true) { if (!state.meta) return; if (state.loading) { state.reanalyze=true; return; } const metaId=state.meta.id; state.loading=true; $('#analyze-text').textContent='Analisando…'; $('#analyze').disabled=true; status('Analisando o áudio…',true); try { const result=await api.analyze(metaId,{...state.options,fastRegions:state.fastRegions}); if (state.meta?.id!==metaId) return; if (result.duration) state.meta={...state.meta,duration:result.duration}; const old=state.cuts; state.cuts=result.cuts.map(c=>{ const match=old.find(o=>o.type===c.type && Math.abs(o.start-c.start)<.15 && Math.abs(o.end-c.end)<.15); return match ? {...c,enabled:match.enabled} : c; }); state.waveform=result.waveform; renderAll(); status(`${state.cuts.length} cortes detectados • pronto para exportar`); if (notify) toast(result.noAudio ? 'Este vídeo não tem áudio. Você ainda pode fazer cortes manuais.' : `${state.cuts.length} cortes detectados. Revise na linha do tempo.`); } catch(e) { toast(e.message,true); status('Não foi possível analisar o áudio'); } finally { state.loading=false; $('#analyze-text').textContent='Detectar cortes'; $('#analyze').disabled=false; document.body.classList.remove('loading'); if (state.reanalyze) { state.reanalyze=false; setTimeout(()=>analyze(false),0); } } }
 async function loadMeta(meta) {
   if (!meta) return;
-  state.meta=meta; timingCache=null; playbackSkip=null; document.body.classList.toggle('demo-mode',!!meta.demo); state.cuts=[]; state.manual=[]; state.waveform=[]; state.fastRegions=[]; state.selection=null; state.history=[]; state.future=[];
+  state.meta=meta; state.preparingPreview=false; state.loading=false; state.reanalyze=false; timingCache=null; playbackSkip=null;
+  document.body.classList.toggle('demo-mode',!!meta.demo); state.cuts=[]; state.manual=[]; state.waveform=[]; state.fastRegions=[]; state.selection=null; state.history=[]; state.future=[];
   const start=meta.demo ? 6.4 : 0; state.current=start; state.mode='result'; state.timelineWidth=0;
   $('#file-name').textContent=meta.name; $('#clip-title').textContent=meta.name; $('#file-meta').textContent=`${Math.round(meta.duration)} s • ${meta.width} × ${meta.height} • ${Math.round(meta.fps)} fps`;
   $('#project-tag').hidden=!meta.demo; $('#demo-badge').hidden=!meta.demo; $('.video-bottom').hidden=!meta.demo; $('#quality-badge').textContent=`${meta.height}p`;
   const ratio=meta.width/meta.height; $('#aspect-badge').textContent=Math.abs(ratio-16/9)<.05?'16:9':Math.abs(ratio-9/16)<.05?'9:16':Math.abs(ratio-1)<.05?'1:1':`${meta.width}:${meta.height}`;
   $('#video-frame').style.aspectRatio=`${meta.width}/${meta.height}`;
-  video.onloadedmetadata=()=>{ if (state.meta?.id===meta.id) { seek(start); if (!state.loading) status('Pronto para cortar'); } };
-  video.poster=api.isDesktop && meta.posterUrl ? meta.posterUrl : api.posterUrl(meta.id);
-  video.src=api.isDesktop && meta.previewUrl ? meta.previewUrl : api.mediaUrl(meta.id);
-  video.preload='auto'; video.volume=.8; video.load(); setPlaying(false); setMode('result'); renderAll(); status('Preparando prévia…');
+  const posterUrl=api.isDesktop && meta.posterUrl ? meta.posterUrl : api.posterUrl(meta.id);
+  video.onloadedmetadata=()=>{ if (state.meta?.id===meta.id) { seek(state.current); if (!state.loading) status(meta.demo ? 'Pronto para cortar' : 'Vídeo pronto • clique em Detectar cortes'); } };
+  video.poster=posterUrl; video.src=api.isDesktop && meta.previewUrl ? meta.previewUrl : api.mediaUrl(meta.id);
+  video.preload='metadata'; video.volume=.8; video.load(); setPlaying(false); setMode('result'); renderAll(); status(meta.demo ? 'Preparando demonstração…' : 'Vídeo pronto para prévia');
   if (video.readyState>=1) seek(state.current);
-  await analyze(false);
-  const token=importToken;
+  if (meta.demo) await analyze(false); else status('Vídeo pronto • clique em Detectar cortes');
+
+  const token=importToken, container=$('#thumbs'), cssUrl=String(posterUrl || '').replace(/\\/g,'\\\\').replace(/"/g,'\\"');
+  container.replaceChildren();
+  for (let index=0; index<8; index++) { const cell=document.createElement('div'); cell.className='thumb-cell'; cell.style.backgroundImage=`url("${cssUrl}")`; cell.style.backgroundSize='cover'; cell.style.backgroundPosition='center'; container.append(cell); }
   const loadThumbnails=()=>{
     if (token!==importToken) return;
+    if (!video.paused) { video.addEventListener('pause',loadThumbnails,{once:true}); return; }
     api.thumbnails(meta.id,8).then(sprite=>{
       if (token!==importToken || !sprite) return;
-      state.thumbs=sprite; const container=$('#thumbs'); container.replaceChildren();
+      state.thumbs=sprite; container.replaceChildren();
       if (sprite.items) {
         sprite.items.forEach((entry,index)=>{ const img=document.createElement('img'); img.src=entry.url; img.alt=`Miniatura ${index+1}`; img.draggable=false; container.append(img); });
       } else {
@@ -166,7 +187,23 @@ async function loadMeta(meta) {
 }
 async function loadDemo() { try { importToken++; status('Carregando demonstração…',true); const meta=await api.demo(); await loadMeta(meta); } catch(e) { status('Importe um vídeo para começar'); toast(e.message,true); } }
 async function openVideo() { if (api.isDesktop) { try { status('Importando vídeo…',true); const meta=await api.openVideo(); if (meta) { importToken++; await loadMeta(meta); } else status('Pronto para cortar'); } catch(e) { toast(e.message,true); status('Não foi possível importar o vídeo'); } } else $('#file-input').click(); }
-async function upload(file) { if (!file) return; importToken++; status('Importando vídeo…',true); try { let meta; if (api.isDesktop) { meta=await api.importDropped(file); if (!meta) meta=await api.importBytes(file.name, await file.arrayBuffer()); } else { const res=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file}); meta=await res.json(); if (!res.ok) throw new Error(meta.error); } await loadMeta(meta); toast('Vídeo importado. Tudo fica no seu computador.'); } catch(e) { toast(e.message,true); status('Não foi possível importar o vídeo'); } }
+async function importFileInChunks(file) {
+  if (activeImportStream) await api.importStreamAbort(activeImportStream).catch(()=>{});
+  const id=await api.importStreamStart(file.name); activeImportStream=id;
+  try {
+    if (file.stream) {
+      const reader=file.stream().getReader();
+      while (true) { const {done,value}=await reader.read(); if (done) break; await api.importStreamWrite(id,value); }
+    } else {
+      for (let start=0; start<file.size; start+=1024*1024) await api.importStreamWrite(id,await file.slice(start,start+1024*1024).arrayBuffer());
+    }
+    const meta=await api.importStreamFinish(id); activeImportStream=null; return meta;
+  } catch(e) {
+    if (activeImportStream===id) activeImportStream=null;
+    await api.importStreamAbort(id).catch(()=>{}); throw e;
+  }
+}
+async function upload(file) { if (!file) return; const token=++importToken; status('Importando vídeo…',true); try { let meta; if (api.isDesktop) { meta=await api.importDropped(file); if (!meta) meta=await importFileInChunks(file); } else { const res=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Filename':encodeURIComponent(file.name)},body:file}); meta=await res.json(); if (!res.ok) throw new Error(meta.error); } if (token!==importToken) return; await loadMeta(meta); if (token===importToken) toast('Vídeo importado. Tudo fica no seu computador.'); } catch(e) { if (token!==importToken) return; toast(e.message,true); status('Não foi possível importar o vídeo'); } }
 function showModal(html) { $('#modal-content').innerHTML=html; $('#modal-backdrop').hidden=false; window.icons.hydrateIcons($('#modal-content')); $('#modal-close').focus(); }
 function closeModal() { $('#modal-backdrop').hidden=true; }
 function exportModal() { if (!state.meta) return toast('Importe um vídeo antes de exportar.',true); const total=outputDuration(); if (total<=0) return toast('Restaure pelo menos um trecho antes de exportar.',true); showModal(`<div class="modal-icon">${icon('arrow-up-right',23)}</div><h2 id="modal-title">Pronto para publicar?</h2><p>Seu vídeo será exportado em MP4, com os cortes aplicados. O original continua intacto.</p><div class="modal-summary"><div>Original<strong>${format(duration(),true)}</strong></div><div>Removido<strong>−${short(duration()-total)}</strong></div><div>Resultado<strong>${format(total,true)}</strong></div></div><label class="modal-label">Qualidade<select id="export-quality"><option value="high" ${state.quality==='high'?'selected':''}>Alta • H.264 / CRF 19</option><option value="fast" ${state.quality==='fast'?'selected':''}>Rápida • H.264 / CRF 23</option></select></label><div class="modal-label"><span>Resolução</span><span>${state.meta.width} × ${state.meta.height} • original</span></div><div class="modal-label"><span>Áudio</span><span>${state.meta.hasAudio?'AAC • 192 kbps':'Sem áudio'}</span></div><button class="button primary" id="confirm-export">${icon('download',18)} Exportar MP4</button>`); $('#confirm-export').onclick=exportNow; }

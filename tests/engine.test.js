@@ -3,7 +3,15 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { analyze, exportVideo, probe, thumbnailSprite } = require('../src/engine');
+const { analyze, exportVideo, probe, thumbnailSprite, pcmFrames, pcmFramesAsync } = require('../src/engine');
+
+test('processa PCM em blocos sem alterar a análise', async () => {
+  const buffer = Buffer.alloc(16000 * 2 * 300);
+  for (let i = 0; i < buffer.length; i += 2) buffer.writeInt16LE((i % 2000) - 1000, i);
+  const syncFrames = pcmFrames(buffer), asyncFrames = await pcmFramesAsync(buffer);
+  assert.equal(asyncFrames.length, syncFrames.length);
+  assert.ok(asyncFrames.every((frame, i) => frame.rms === syncFrames[i].rms && frame.db === syncFrames[i].db));
+});
 
 test('gera um sprite leve para as miniaturas da timeline', async () => {
   const input = path.join(__dirname, '..', 'assets', 'demo.mp4');

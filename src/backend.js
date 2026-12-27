@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { probe, analyze, thumbnail, thumbnailSprite, exportVideo, tempDir } = require('./engine');
+const { probe, analyze, thumbnail, thumbnailSprite, createPreview, exportVideo, tempDir } = require('./engine');
 const { analyzeFrames, defaults } = require('./analysis');
 
 function createBackend({ desktop = false } = {}) {
@@ -26,38 +26,28 @@ function createBackend({ desktop = false } = {}) {
     }))
   });
 
-  const add = async (file, name, demo = false) => {
+  const add = async (file, name, demo = false, workDir = null) => {
     const meta = await probe(file);
     const id = crypto.randomUUID();
-    const dir = tempDir();
+    const dir = workDir || tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const needsProxy = !demo && (path.extname(file).toLowerCase() !== '.mp4' || !/h264|avc/i.test(meta.codec));
     const item = {
-      id, path: file, name: name || path.basename(file), demo, dir, meta,
+      id, path: file, name: name || path.basename(file), demo, dir, meta, needsProxy,
       frames: null, waveform: [], cuts: [], thumbnails: [], thumbnailSprite: null,
-      thumbnailCount: 0, thumbnailsPromise: null, analysisPromise: null, preview: file
+      thumbnailCount: 0, thumbnailsPromise: null, analysisPromise: null, preview: file,
+      previewPromise: null, previewReady: false
     };
     items.set(id, item);
 
-    if (!demo && (desktop || path.extname(file).toLowerCase() !== '.mp4' || !/h264|avc/i.test(meta.codec))) {
-      // A lightweight proxy with frequent keyframes makes seeking between cuts fast.
-      // The original file remains untouched and is still used for analysis and export.
-      const proxy = path.join(dir, 'preview.mp4');
-      const { spawn } = require('node:child_process');
-      const { getFFmpeg } = require('./engine');
-      await new Promise((resolve, reject) => {
-        const child = spawn(getFFmpeg(), ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?', '-vf', "scale='trunc(min(1280,iw)/2)*2':-2", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-g', '15', '-keyint_min', '15', '-sc_threshold', '0', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', proxy], { windowsHide: true });
-        let error = '';
-        child.stderr.on('data', x => error += x.toString());
-        child.on('error', reject);
-        child.on('close', code => code === 0 ? resolve() : reject(new Error(error || 'Não foi possível preparar a prévia.')));
-      });
-      item.preview = proxy;
-    }
+    // Never transcode the whole video during import. The original is shown immediately;
+    // createPreview runs only when the user asks to play an unsupported format.
 
     const poster = path.join(dir, 'poster.jpg');
     await thumbnail(file, Math.min(.5, meta.duration / 3), poster);
     item.poster = poster;
     return {
-      id, name: item.name, demo, ...meta,
+      id, name: item.name, demo, needsProxy, ...meta,
       ...(desktop ? { previewUrl: pathToFileURL(item.preview).href, posterUrl: pathToFileURL(poster).href } : {})
     };
   };
@@ -69,12 +59,25 @@ function createBackend({ desktop = false } = {}) {
   };
 
   const api = {
-    async import(file, name) { return add(file, name); },
+    async import(file, name, { dir = null } = {}) { return add(file, name, false, dir); },
     async demo() {
       const packaged = process.resourcesPath && path.join(process.resourcesPath, 'demo.mp4');
       const file = packaged && fs.existsSync(packaged) ? packaged : path.join(root, 'assets', 'demo.mp4');
       if (!fs.existsSync(file)) throw new Error('O vídeo de demonstração não está disponível. Importe um vídeo para começar.');
       return add(file, 'podcast-demo.mp4', true);
+    },
+
+    async preparePreview(id) {
+      const item = get(id);
+      if (!item.needsProxy || item.previewReady) return { url: mediaUrl(item.preview, `/api/media/${item.id}`), ready: true };
+      if (!item.previewPromise) {
+        item.previewPromise = createPreview(item.path, path.join(item.dir, 'preview.mp4')).then(() => {
+          item.preview = path.join(item.dir, 'preview.mp4');
+          item.previewReady = true;
+        }).finally(() => { item.previewPromise = null; });
+      }
+      await item.previewPromise;
+      return { url: mediaUrl(item.preview, `/api/media/${item.id}`), ready: true };
     },
 
     async analyze(id, options = {}) {
@@ -108,6 +111,18 @@ function createBackend({ desktop = false } = {}) {
       }
 
       item.thumbnailsPromise = (async () => {
+        if (!item.demo) {
+          // Fast input seeking avoids decoding the whole video just to build thumbnails.
+          item.thumbnails = [];
+          for (let index = 0; index < count; index++) {
+            const file = path.join(item.dir, `thumb-${index}.jpg`);
+            const time = (index + .35) / count * item.meta.duration;
+            await thumbnail(item.path, time, file);
+            item.thumbnails[index] = file;
+          }
+          item.thumbnailFallbackCount = count;
+          return fallbackInfo(item);
+        }
         const sprite = path.join(item.dir, `thumbs-${count}.jpg`);
         try {
           await thumbnailSprite(item.path, item.meta.duration, count, sprite);

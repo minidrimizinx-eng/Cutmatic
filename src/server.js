@@ -29,6 +29,7 @@ const server = http.createServer(async (req, res) => {
       const name = decodeURIComponent(req.headers['x-filename'] || 'video.mp4').replace(/[\\/]/g, '_');
       const dir = tempDir(), file = path.join(dir, name); await pipeline(req, fs.createWriteStream(file)); return json(res, await backend.import(file, name));
     }
+    if (p === '/api/prepare-preview' && req.method === 'POST') { const d = await body(req); return json(res, await backend.preparePreview(d.id)); }
     if (p === '/api/analyze' && req.method === 'POST') { const d = await body(req); return json(res, await backend.analyze(d.id, d.options)); }
     if (p === '/api/thumbnails' && req.method === 'POST') { const d = await body(req); return json(res, await backend.thumbnails(d.id, d.count)); }
     if (p === '/api/export' && req.method === 'POST') { const d = await body(req); return json(res, backend.export(d.id, d.options)); }
