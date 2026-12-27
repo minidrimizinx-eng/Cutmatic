@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { FRAME, db, defaults, analyzeFrames, activeCuts, keepSegments, waveformFromFrames, speechRangesFromFrames } = require('./analysis');
 const { speechScores } = require('./vad');
+const { mapIntervalToSegments } = require('./renderer/overlay-utils');
 
 let ffmpegPath;
 function getFFmpeg() {
@@ -131,32 +132,69 @@ function filterQuote(value) {
   return `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
 }
 
-function overlayScaleExpression(overlay, baseWidth, start) {
-  const animation = overlay.animation || 'none';
-  if (!['zoom', 'pop'].includes(animation)) return null;
-  const anim = Math.max(.05, Number(overlay.animationDuration) || .3);
-  const progress = `min(1,max(0,(t-${start})/${anim}))`;
-  if (animation === 'zoom') return `max(2,trunc((${baseWidth})*(0.55+0.45*${progress})/2)*2)`;
-  const settle = `min(1,max(0,(t-${start}-${anim})/${anim}))`;
-  return `max(2,trunc((${baseWidth})*if(lt(t,${start + anim}),1.15*${progress},1.15-0.15*${settle})/2)*2)`;
+function animationSize(overlay, scale) {
+  return Math.max(1, Math.min(90, (Number(overlay.size) || 25) * scale));
+}
+
+// The overlay filter keeps the dimensions of its first secondary frame. A
+// per-frame scale expression therefore freezes or drops animated images. Use
+// short static steps instead; every step has a fixed canvas and alpha channel.
+function expandOverlayAnimation(overlay) {
+  const animation = ['zoom', 'pop'].includes(overlay.animation) ? overlay.animation : null;
+  if (!animation) return [overlay];
+  const start = Math.max(0, Number(overlay.start) || 0), end = Math.max(start + .001, Number(overlay.end) || start + 1);
+  const anim = Math.max(.05, Number(overlay.animationDuration) || .3), jobs = [];
+  const push = (from, to, scale) => {
+    from = Math.max(start, from); to = Math.min(end, to);
+    if (scale <= .02 || to <= from + .000001) return;
+    jobs.push({ ...overlay, start: from, end: to, size: animationSize(overlay, scale), animation: 'none' });
+  };
+  if (animation === 'zoom') {
+    const steps = 6;
+    for (let i = 0; i < steps; i++) {
+      const from = start + anim * i / steps, to = start + anim * (i + 1) / steps;
+      if (from >= end) break;
+      push(from, to, .55 + .45 * i / steps);
+    }
+    if (start + anim < end) push(start + anim, end, 1);
+  } else {
+    const steps = 4;
+    for (let i = 0; i < steps; i++) {
+      const from = start + anim * i / steps, to = start + anim * (i + 1) / steps;
+      if (from >= end) break;
+      push(from, to, 1.15 * i / steps);
+    }
+    for (let i = 0; i < steps; i++) {
+      const from = start + anim + anim * i / steps, to = start + anim + anim * (i + 1) / steps;
+      if (from >= end) break;
+      push(from, to, 1.15 - .15 * i / steps);
+    }
+    if (start + 2 * anim < end) push(start + 2 * anim, end, 1);
+  }
+  return jobs.length ? jobs : [{ ...overlay, animation: 'none' }];
 }
 
 function addOverlayFilters(currentVideo, overlays, videoWidth, filters) {
   overlays.forEach((overlay, index) => {
     const start = Math.max(0, Number(overlay.start) || 0);
-    const end = Math.max(start + .1, Number(overlay.end) || start + 1);
+    const parsedEnd = Number(overlay.end);
+    const end = Number.isFinite(parsedEnd) ? Math.max(start + .001, parsedEnd) : start + 1;
+    const at = value => Number(value).toFixed(6);
     const animation = ['none', 'zoom', 'pop', 'fade', 'slide'].includes(overlay.animation) ? overlay.animation : 'none';
     const anim = Math.max(.05, Number(overlay.animationDuration) || .3);
     const baseWidth = Math.max(2, Math.round(videoWidth * Math.max(1, Math.min(90, Number(overlay.size) || 25)) / 100));
     const input = `[${index + 1}:v]`, image = `[overlay-image-${index}]`, next = `[overlay-base-${index}]`;
-    let chain = `${input}setpts=PTS+${start}/TB,format=rgba`;
+    // Image timestamps are shifted to the output interval. The overlay enable
+    // expression below uses the concatenated video timeline, never the original
+    // timeline with removed cuts still present.
+    let chain = `${input}setpts=PTS+${at(start)}/TB,format=rgba`;
     if (animation === 'fade') {
       const fade = Math.min(anim, Math.max(.05, (end - start) / 2));
-      chain += `,fade=t=in:st=${start}:d=${fade}:alpha=1,fade=t=out:st=${Math.max(start, end - fade)}:d=${fade}:alpha=1`;
+      chain += `,fade=t=in:st=${at(start)}:d=${at(fade)}:alpha=1,fade=t=out:st=${at(Math.max(start, end - fade))}:d=${at(fade)}:alpha=1`;
     }
-    const scaleExpression = overlayScaleExpression(overlay, baseWidth, start);
-    chain += scaleExpression ? `,scale=w=${filterQuote(scaleExpression)}:h=-2:eval=frame` : `,scale=${baseWidth}:-2`;
-    chain += `,colorchannelmixer=aa=${Math.max(.05, Math.min(1, Number(overlay.opacity) || 1))}`;
+    chain += `,scale=${baseWidth}:-2`;
+    const opacity = Number(overlay.opacity);
+    chain += `,colorchannelmixer=aa=${Number.isFinite(opacity) ? Math.max(.05, Math.min(1, opacity)) : 1}`;
     const rotation = Number(overlay.rotation) || 0;
     if (Math.abs(rotation) > .01) chain += `,rotate=${rotation}*PI/180:ow=rotw(iw):oh=roth(ih):c=0x00000000`;
     filters.push(`${chain}${image}`);
@@ -164,10 +202,10 @@ function addOverlayFilters(currentVideo, overlays, videoWidth, filters) {
     const y = Math.max(0, Math.min(100, Number(overlay.y) || 50));
     let xExpression = `(main_w-overlay_w)*${x}/100`, yExpression = `(main_h-overlay_h)*${y}/100`;
     if (animation === 'slide') {
-      const progress = `min(1,max(0,(t-${start})/${anim}))`;
+      const progress = `min(1,max(0,(t-${at(start)})/${anim}))`;
       xExpression = `(main_w-overlay_w)*${x}/100+(1-${progress})*main_w`;
     }
-    const enable = filterQuote(`between(t,${start},${end})`);
+    const enable = filterQuote(`gte(t,${at(start)})*lt(t,${at(end)})`);
     filters.push(`${currentVideo}${image}overlay=x=${filterQuote(xExpression)}:y=${filterQuote(yExpression)}:enable=${enable}:eof_action=repeat:shortest=1${next}`);
     currentVideo = next;
   });
@@ -178,15 +216,29 @@ async function exportVideo(file, output, { cuts = [], manual = [], duration, fas
   const merged = activeCuts(cuts, manual, duration);
   const segments = keepSegments(duration, merged, fastRegions, fast);
   if (!segments.length) throw new Error('Todos os trechos foram removidos. Restaure pelo menos um corte antes de exportar.');
-  const validOverlays = (Array.isArray(overlays) ? overlays : []).filter(overlay => overlay && overlay.enabled !== false && overlay.path && Number.isFinite(Number(overlay.start)) && Number(overlay.end) > Number(overlay.start)).slice(0, 30);
+
+  const requestedOverlays = (Array.isArray(overlays) ? overlays : []).filter(overlay => overlay && overlay.enabled !== false && overlay.path).slice(0, 30);
+  // A single configured overlay can occupy several output intervals when cuts
+  // remove part of it. Map each interval independently instead of letting an
+  // image input leak through a removed segment.
+  const mappedOverlayJobs = requestedOverlays.flatMap(overlay => {
+    const intervals = Array.isArray(overlay.intervals) && overlay.intervals.length
+      ? overlay.intervals
+      : [{ start: overlay.start, end: overlay.end }];
+    return intervals.flatMap(interval => mapIntervalToSegments(interval, segments).map(mapped => ({ ...overlay, ...mapped })));
+  });
+  const overlayJobs = mappedOverlayJobs.flatMap(expandOverlayAnimation);
+
   const args = ['-hide_banner', '-y', '-i', file];
-  for (const overlay of validOverlays) args.push('-loop', '1', '-framerate', String(Math.max(1, Math.min(60, Number(fps) || 30))), '-i', overlay.path);
+  const imageFps = String(Math.max(1, Math.min(60, Number(fps) || 30)));
+  for (const overlay of overlayJobs) args.push('-loop', '1', '-framerate', imageFps, '-i', overlay.path);
+
   const filters = [], video = [], audio = [];
-  const currentVideo = addOverlayFilters('[0:v]', validOverlays, Math.max(16, Number(width) || 1920), filters);
   const split = segments.length > 1 ? `split=${segments.length}` : 'null';
   const asplit = segments.length > 1 ? `asplit=${segments.length}` : 'anull';
-  filters.push(`${currentVideo}${split}${segments.length > 1 ? segments.map((_,i) => `[v${i}]`).join('') : '[v0]'}`);
+  filters.push(`[0:v]${split}${segments.length > 1 ? segments.map((_,i) => `[v${i}]`).join('') : '[v0]'}`);
   if (hasAudio) filters.push(`[0:a:0]${asplit}${segments.length > 1 ? segments.map((_,i) => `[a${i}]`).join('') : '[a0]'}`);
+
   segments.forEach((s, i) => {
     const speed = Math.max(.5, Math.min(2, Number(s.speed) || 1));
     filters.push(`[v${i}]trim=start=${ffTime(s.start)}:end=${ffTime(s.end)},setpts=(PTS-STARTPTS)${speed !== 1 ? `/${speed}` : ''}[vc${i}]`);
@@ -196,16 +248,26 @@ async function exportVideo(file, output, { cuts = [], manual = [], duration, fas
       audio.push(`[ac${i}]`);
     }
   });
-  if (segments.length > 1) filters.push(`${segments.map((_,i) => `${video[i]}${hasAudio ? audio[i] : ''}`).join('')}concat=n=${segments.length}:v=1:a=${hasAudio ? 1 : 0}[outv]${hasAudio ? '[outa]' : ''}`);
-  else filters.push(`${video[0]}null[outv]`);
-  if (segments.length === 1 && hasAudio) filters.push(`${audio[0]}anull[outa]`);
+
+  // Concatenate first, then composite overlays in output time. This makes the
+  // timing contract identical for no cuts, multiple cuts and fast segments.
+  if (segments.length > 1) {
+    filters.push(`${video.join('')}concat=n=${segments.length}:v=1:a=0[basev]`);
+    if (hasAudio) filters.push(`${audio.join('')}concat=n=${segments.length}:v=0:a=1[outa]`);
+  } else {
+    filters.push(`${video[0]}null[basev]`);
+    if (hasAudio) filters.push(`${audio[0]}anull[outa]`);
+  }
+  const currentVideo = addOverlayFilters('[basev]', overlayJobs, Math.max(16, Number(width) || 1920), filters);
+  filters.push(`${currentVideo}null[outv]`);
+
   args.push('-filter_complex', filters.join(';'), '-map', '[outv]');
   if (hasAudio) args.push('-map', '[outa]');
   else args.push('-an');
   args.push('-c:v', 'libx264', '-preset', quality === 'fast' ? 'veryfast' : 'fast', '-crf', quality === 'fast' ? '23' : '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
   if (hasAudio) args.push('-c:a', 'aac', '-b:a', '192k');
   args.push(output);
-  const total = segments.reduce((n,s) => n + (s.end - s.start) / s.speed, 0);
+  const total = segments.reduce((n,s) => n + (s.end - s.start) / Math.max(.5, Math.min(2, Number(s.speed) || 1)), 0);
   await run(args, { onProgress: t => onProgress({ percent: Math.min(99, Math.round(t / total * 100)), message: 'Exportando seu vídeo…' }) });
   onProgress({ percent: 100, message: 'Vídeo exportado!' });
   return { output, duration: total };

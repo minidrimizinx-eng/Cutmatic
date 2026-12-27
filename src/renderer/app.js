@@ -11,14 +11,38 @@ const api = window.cortaAPI || (() => {
 const state = { meta: null, cuts: [], manual: [], waveform: [], thumbs: [], overlays: [], speechRanges: [], selection: null, fastRegions: [], current: 0, mode: 'result', zoom: 1, snap: true, playing: false, muted: false, history: [], future: [], loading: false, quality: 'high', padding: .08, options: { silence: true, speech: true, speechThreshold: .4, threshold: -35, minSilence: .5, padding: .08, fade: false, fadeThreshold: -28, fadeMin: .4, bass: false, bassThreshold: -34, bassMin: .4, fast: false, fastSpeed: 1.5, fastMin: .15, fastRegions: [] } };
 const video = $('#video');
 let toastTimer, analyzeTimer, drag = null, exportJob = null, exportTimer = null, importToken = 0, activeImportStream = null;
-let timingCache = null, playbackFrame = 0, playbackUiAt = 0, playbackSkip = null, overlayPreviewSignature = '', overlayDraft = null;
+let timingCache = null, playbackFrame = 0, playbackUiAt = 0, playbackSkip = null, overlayPreviewSignature = '', overlayPreviewTime = -1, overlayDraft = null;
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
-const numberOr = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+const numberOr = (value, fallback) => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value)) ? Number(value) : fallback;
 const duration = () => state.meta?.duration || 24;
-const format = (t, decimals = false) => { const n = Math.max(0, Number(t) || 0); const m = Math.floor(n / 60).toString().padStart(2, '0'); const s = Math.floor(n % 60).toString().padStart(2, '0'); return `${m}:${s}${decimals ? '.' + Math.floor((n % 1) * 100).toString().padStart(2, '0') : ''}`; };
+const format = (t, decimals = false) => {
+  const n = Math.max(0, Number(t) || 0);
+  if (decimals) {
+    const cents = Math.round(n * 100), m = Math.floor(cents / 6000), s = Math.floor((cents % 6000) / 100), fraction = cents % 100;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(fraction).padStart(2, '0')}`;
+  }
+  const m = Math.floor(n / 60).toString().padStart(2, '0'), s = Math.floor(n % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+};
 const short = t => `${Math.max(0, t).toFixed(1).replace('.', ',')} s`;
 const seconds = t => `${Math.max(0, t).toFixed(1).replace('.', ',')} s`;
 const escapeHTML = s => String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+function setTheme(light, persist = true) {
+  document.body.classList.toggle('theme-light', light);
+  document.documentElement.style.colorScheme = light ? 'light' : 'dark';
+  const button = $('#theme-toggle');
+  if (button) {
+    button.innerHTML = icon(light ? 'moon' : 'sun', 18);
+    button.setAttribute('aria-pressed', String(light));
+    button.setAttribute('aria-label', light ? 'Alternar para tema escuro' : 'Alternar para tema branco clean');
+    button.title = light ? 'Tema branco clean ativo' : 'Alternar para tema branco clean';
+  }
+  if (persist) { try { localStorage.setItem('corta-rapido-theme', light ? 'light' : 'dark'); } catch (_) {} }
+}
+function initTheme() {
+  let saved = null; try { saved = localStorage.getItem('corta-rapido-theme'); } catch (_) {}
+  setTheme(saved === 'light', false);
+}
 function toast(message, error = false) { const el = $('#toast'); el.innerHTML = `${icon(error ? 'info' : 'circle-check', 17)}<span>${escapeHTML(message)}</span>`; el.classList.toggle('error', error); el.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => el.hidden = true, 4200); }
 function status(message, loading = false) { $('#status-text').textContent = message; document.body.classList.toggle('loading', loading); }
 function historyState() { return { cuts: state.cuts, manual: state.manual, fastRegions: state.fastRegions, fast: state.options.fast, overlays: state.overlays, speechRanges: state.speechRanges }; }
@@ -30,7 +54,13 @@ function renderHistory() { $('#undo').disabled = !state.history.length; $('#redo
 function allCuts() { return [...state.cuts, ...state.manual].sort((a,b) => a.start - b.start); }
 function mergedCuts() { const effective = OverlayUtils.applyOverlayCutBehavior(allCuts(), state.overlays, state.speechRanges, duration()); const ranges = effective.filter(c => c.enabled !== false).sort((a,b) => a.start - b.start); const out = []; for (const r of ranges) { const p = out[out.length - 1]; if (p && r.start <= p.end) p.end = Math.max(p.end, r.end); else out.push({ start: r.start, end: r.end }); } return out; }
 function effectiveCutsForExport() { return OverlayUtils.applyOverlayCutBehavior([...state.cuts, ...state.manual], state.overlays, state.speechRanges, duration()); }
-function exportableOverlays() { return state.overlays.map(overlay => { const interval = OverlayUtils.overlayInterval(overlay, state.speechRanges, duration()); if (!interval || overlay.enabled === false) return null; const { src, ...config } = overlay; return { ...config, start: interval.start, end: interval.end }; }).filter(Boolean); }
+function exportableOverlays() {
+  return state.overlays.flatMap(overlay => {
+    if (overlay.enabled === false) return [];
+    const { src, ...config } = overlay;
+    return OverlayUtils.overlayIntervals(overlay, state.speechRanges, duration()).map(interval => ({ ...config, start: interval.start, end: interval.end }));
+  });
+}
 function keepSegments(cuts = mergedCuts()) { let pos = 0; const kept = []; for (const r of cuts) { if (r.start > pos + .01) kept.push({ start: pos, end: r.start }); pos = Math.max(pos, r.end); } if (pos < duration() - .01) kept.push({ start: pos, end: duration() }); if (!state.options.fast) return kept.map(s => ({ ...s, speed: 1 })); const out = []; for (const s of kept) { const points = [s.start, s.end]; for (const r of state.fastRegions) { if (r.start > s.start && r.start < s.end) points.push(r.start); if (r.end > s.start && r.end < s.end) points.push(r.end); } const sorted = [...new Set(points)].sort((a,b) => a-b); for (let i=0;i<sorted.length-1;i++) { const a=sorted[i],b=sorted[i+1],r=state.fastRegions.find(r => (a+b)/2 >= r.start && (a+b)/2 < r.end); if (b-a>.01) out.push({ start:a,end:b,speed:r?.speed || 1 }); } } return out; }
 function getTiming() {
   if (timingCache) return timingCache;
@@ -92,7 +122,7 @@ function setMode(mode) {
   if (Number.isFinite(video.duration)) video.playbackRate = speed;
   setText('#preview-speed', `${String(speed).replace('.',',')}×`); renderPlayhead(); schedulePlayback();
 }
-function seek(t) { if (!state.meta) return; playbackSkip=null; overlayPreviewSignature=''; state.current=clamp(t,0,duration()); if (Number.isFinite(video.duration) && Math.abs(video.currentTime-state.current)>.001) video.currentTime=state.current; renderPlayhead(); }
+function seek(t) { if (!state.meta) return; playbackSkip=null; overlayPreviewSignature=''; overlayPreviewTime=-1; state.current=clamp(t,0,duration()); if (Number.isFinite(video.duration) && Math.abs(video.currentTime-state.current)>.001) video.currentTime=state.current; renderPlayhead(); }
 function cancelPlayback() { if (playbackFrame) cancelAnimationFrame(playbackFrame); playbackFrame = 0; }
 function schedulePlayback() { if (state.playing && !video.paused && !video.ended && !playbackFrame) playbackFrame = requestAnimationFrame(playbackTick); }
 function playbackTick(now) {
@@ -106,7 +136,7 @@ function playbackTick(now) {
     const current = video.currentTime;
     if (state.mode === 'result') {
       const cut = getTiming().cuts.find(c => current >= c.start && current < c.end - .005);
-      if (cut && cut.end > current) { playbackSkip = cut.end; state.current = cut.end; video.currentTime = cut.end; renderPlayhead(); schedulePlayback(); return; }
+      if (cut && cut.end > current) { playbackSkip = cut.end; overlayPreviewSignature=''; overlayPreviewTime=-1; state.current = cut.end; video.currentTime = cut.end; renderPlayhead(); schedulePlayback(); return; }
     }
     state.current = clamp(current,0,duration());
     const speed = state.mode === 'result' ? speedAt(state.current) : 1;
@@ -214,34 +244,49 @@ function showModal(html, wide = false) { $('#modal').classList.toggle('overlay-m
 function closeModal() { $('#modal-backdrop').hidden=true; $('#modal').classList.remove('overlay-modal'); overlayDraft=null; }
 function exportModal() { if (!state.meta) return toast('Importe um vídeo antes de exportar.',true); const total=outputDuration(); if (total<=0) return toast('Restaure pelo menos um trecho antes de exportar.',true); showModal(`<div class="modal-icon">${icon('arrow-up-right',23)}</div><h2 id="modal-title">Pronto para publicar?</h2><p>Seu vídeo será exportado em MP4, com os cortes e overlays aplicados. O original continua intacto.</p><div class="modal-summary"><div>Original<strong>${format(duration(),true)}</strong></div><div>Removido<strong>−${short(duration()-total)}</strong></div><div>Resultado<strong>${format(total,true)}</strong></div></div><label class="modal-label">Qualidade<select id="export-quality"><option value="high" ${state.quality==='high'?'selected':''}>Alta • H.264 / CRF 19</option><option value="fast" ${state.quality==='fast'?'selected':''}>Rápida • H.264 / CRF 23</option></select></label><div class="modal-label"><span>Resolução</span><span>${state.meta.width} × ${state.meta.height} • original</span></div><div class="modal-label"><span>Áudio</span><span>${state.meta.hasAudio?'AAC • 192 kbps':'Sem áudio'}</span></div><button class="button primary" id="confirm-export">${icon('download',18)} Exportar MP4</button>`); $('#confirm-export').onclick=exportNow; }
 async function exportNow() { state.quality=$('#export-quality').value; const name=($('#project-name').value.trim() || 'corta-rapido').replace(/[<>:"/\\|?*]/g,'-')+'-cortado.mp4'; let output; if (api.isDesktop) { output=await api.saveDialog(name); if (!output) return; } showModal(`<div class="modal-icon">${icon('download',23)}</div><h2 id="modal-title">Exportando seu vídeo</h2><p>Os cortes e os overlays estão sendo aplicados. Você pode deixar esta janela aberta.</p><div class="progress"><i id="export-progress"></i></div><div class="progress-text"><span id="export-message">Preparando exportação…</span><span id="export-percent">0%</span></div>`); try { const {jobId}=await api.export(state.meta.id,{cuts:effectiveCutsForExport(),manual:[],overlays:exportableOverlays(),fast:state.options.fast,fastRegions:state.fastRegions,quality:state.quality},output); exportJob=jobId; clearInterval(exportTimer); exportTimer=setInterval(async()=>{ try { const job=await api.job(jobId); $('#export-progress').style.width=`${job.percent}%`; $('#export-percent').textContent=`${job.percent}%`; $('#export-message').textContent=job.message; if (job.status==='done') { clearInterval(exportTimer); showModal(`<div class="modal-icon success-icon">${icon('circle-check',23)}</div><h2 id="modal-title">Seu vídeo está pronto!</h2><p>${escapeHTML(job.name)}<br>Os cortes e overlays foram aplicados e o original está intacto.</p><button class="button primary" id="download-result">${icon(api.isDesktop?'folder':'download',18)} ${api.isDesktop?'Abrir pasta':'Baixar vídeo'}</button>`); $('#download-result').onclick=()=>api.download(jobId); toast('Vídeo exportado com sucesso!'); } else if (job.status==='error') { clearInterval(exportTimer); showModal(`<div class="modal-icon">${icon('info',23)}</div><h2 id="modal-title">Não foi possível exportar</h2><p>${escapeHTML(job.message)}</p><button class="button primary" id="retry-export">Tentar novamente</button>`); $('#retry-export').onclick=exportModal; } } catch(e) { clearInterval(exportTimer); toast(e.message,true); } },450); } catch(e) { toast(e.message,true); closeModal(); } }
-function help() { showModal(`<div class="modal-icon">${icon('keyboard',23)}</div><h2 id="modal-title">Corte no seu ritmo.</h2><p>Importe um vídeo, detecte as pausas e revise os cortes. Arraste na linha do tempo para selecionar um trecho.</p><div class="shortcut-list"><span>Reproduzir / pausar</span><kbd>Espaço</kbd><span>Marcar início / fim</span><kbd>I / O</kbd><span>Remover seleção</span><kbd>Delete</kbd><span>Desfazer / refazer</span><kbd>Ctrl + Z / Ctrl + Shift + Z</kbd><span>Zoom</span><kbd>+ / −</kbd><span>Limpar seleção</span><kbd>Esc</kbd></div><div class="help-note"><strong>Silêncio:</strong> detecta pausas por volume e voz com IA local (Silero). <strong>Queda de grave:</strong> acompanha frequências abaixo de 200 Hz. <strong>Cortes rápidos:</strong> detecta pausas menores e acelera somente a seleção. <strong>Falas & emojis:</strong> use tempo manual ou os trechos de fala detectados; as palavras exatas não são transcritas. O app não envia vídeos para a nuvem.</div>`); }
-function settings() { showModal(`<div class="modal-icon">${icon('settings',23)}</div><h2 id="modal-title">Ajustes de edição</h2><p>O editor mantém a resolução original e não altera seu arquivo de origem.</p><label class="modal-label">Margem dos cortes<select id="padding"><option value="0" ${state.padding===0?'selected':''}>Sem margem</option><option value="0.08" ${state.padding===.08?'selected':''}>0,08 s • recomendado</option><option value="0.15" ${state.padding===.15?'selected':''}>0,15 s</option><option value="0.25" ${state.padding===.25?'selected':''}>0,25 s</option></select></label><label class="modal-label">Qualidade de exportação<select id="settings-quality"><option value="high" ${state.quality==='high'?'selected':''}>Alta • H.264 / CRF 19</option><option value="fast" ${state.quality==='fast'?'selected':''}>Rápida • H.264 / CRF 23</option></select></label><label class="modal-label">Detectar voz (IA local)<input id="speech-toggle" type="checkbox" ${state.options.speech?'checked':''} style="accent-color:var(--orange);width:16px;height:16px"></label><div class="help-note">A margem evita cortes abruptos. A detecção de voz identifica trechos sem fala mesmo com música de fundo; desative para usar apenas volume. Tudo é processado localmente.</div><button class="button primary" id="save-settings">Salvar ajustes</button>`); $('#save-settings').onclick=()=>{state.padding=Number($('#padding').value);state.options.padding=state.padding;state.options.speech=$('#speech-toggle').checked;state.quality=$('#settings-quality').value;closeModal();analyze(false);toast('Ajustes salvos.');}; }
+function help() { showModal(`<div class="modal-icon">${icon('keyboard',23)}</div><h2 id="modal-title">Corte no seu ritmo.</h2><p>Importe um vídeo, detecte as pausas e revise os cortes. Arraste na linha do tempo para selecionar um trecho.</p><div class="shortcut-list"><span>Reproduzir / pausar</span><kbd>Espaço</kbd><span>Marcar início / fim</span><kbd>I / O</kbd><span>Remover seleção</span><kbd>Delete</kbd><span>Desfazer / refazer</span><kbd>Ctrl + Z / Ctrl + Shift + Z</kbd><span>Zoom</span><kbd>+ / −</kbd><span>Limpar seleção</span><kbd>Esc</kbd></div><div class="help-note"><strong>Silêncio:</strong> detecta pausas por volume e voz com IA local (Silero). <strong>Queda de grave:</strong> acompanha frequências abaixo de 200 Hz. <strong>Cortes rápidos:</strong> detecta pausas menores e acelera somente a seleção. <strong>Falas & emojis:</strong> use tempo manual, fala detectada ou ambos; as palavras exatas não são transcritas. O app não envia vídeos para a nuvem.</div>`); }
+function settings() { showModal(`<div class="modal-icon">${icon('settings',23)}</div><h2 id="modal-title">Ajustes de edição</h2><p>O editor mantém a resolução original e não altera seu arquivo de origem.</p><label class="modal-label">Margem dos cortes<select id="padding"><option value="0" ${state.padding===0?'selected':''}>Sem margem</option><option value="0.08" ${state.padding===.08?'selected':''}>0,08 s • recomendado</option><option value="0.15" ${state.padding===.15?'selected':''}>0,15 s</option><option value="0.25" ${state.padding===.25?'selected':''}>0,25 s</option></select></label><label class="modal-label">Qualidade de exportação<select id="settings-quality"><option value="high" ${state.quality==='high'?'selected':''}>Alta • H.264 / CRF 19</option><option value="fast" ${state.quality==='fast'?'selected':''}>Rápida • H.264 / CRF 23</option></select></label><label class="modal-label">Tema<select id="settings-theme"><option value="dark">Escuro minimalista</option><option value="light">Branco clean</option></select></label><label class="modal-label">Detectar voz (IA local)<input id="speech-toggle" type="checkbox" ${state.options.speech?'checked':''} style="accent-color:var(--orange);width:16px;height:16px"></label><div class="help-note">A margem evita cortes abruptos. A detecção de voz identifica trechos sem fala mesmo com música de fundo; desative para usar apenas volume. Tudo é processado localmente.</div><button class="button primary" id="save-settings">Salvar ajustes</button>`); $('#settings-theme').value=document.body.classList.contains('theme-light')?'light':'dark'; $('#save-settings').onclick=()=>{setTheme($('#settings-theme').value==='light');state.padding=Number($('#padding').value);state.options.padding=state.padding;state.options.speech=$('#speech-toggle').checked;state.quality=$('#settings-quality').value;closeModal();analyze(false);toast('Ajustes salvos.');}; }
 function renderOverlayPreview() {
   const layer = $('#overlay-layer'); if (!layer) return;
   const active = OverlayUtils.activeOverlays(state.overlays, state.speechRanges, state.current, duration());
-  const signature = active.map(overlay => overlay.id).join('|');
-  if (signature === overlayPreviewSignature) return;
-  overlayPreviewSignature = signature; layer.replaceChildren();
+  const signature = active.map(overlay => [overlay.id, overlay.interval.start, overlay.interval.end, overlay.src, overlay.x, overlay.y, overlay.size, overlay.rotation, overlay.opacity, overlay.animation, overlay.animationDuration].join(':')).join('|');
+  const pausedSeek = !state.playing && Math.abs(state.current - overlayPreviewTime) > .001;
+  // Rebuild when visibility or appearance changes. While playing, keep the
+  // same DOM node so its CSS animation is not restarted on every frame.
+  if (signature === overlayPreviewSignature && layer.childElementCount === active.length && !pausedSeek) return;
+  overlayPreviewSignature = signature; overlayPreviewTime = state.current; layer.replaceChildren();
   active.forEach(overlay => {
     const interval = overlay.interval, element = document.createElement('div'), content = document.createElement('div'), image = document.createElement('img');
-    element.className = 'preview-overlay';
-    element.style.left = `${clamp(numberOr(overlay.x, 50), 0, 100)}%`;
-    element.style.top = `${clamp(numberOr(overlay.y, 60), 0, 100)}%`;
-    element.style.width = `${clamp(numberOr(overlay.size, 25), 1, 90)}%`;
+    const x = clamp(numberOr(overlay.x, 50), 0, 100), y = clamp(numberOr(overlay.y, 60), 0, 100), size = clamp(numberOr(overlay.size, 25), 1, 90);
+    element.className = 'preview-overlay'; element.dataset.overlayId = overlay.id || '';
+    // translate percentages are relative to the overlay itself. This matches
+    // FFmpeg's (main_w-overlay_w)*x/100 positioning, including at the edges.
+    element.style.left = `${x}%`; element.style.top = `${y}%`;
+    element.style.width = `${size}%`;
     element.style.opacity = String(clamp(numberOr(overlay.opacity, 1), .05, 1));
-    element.style.transform = `translate(-50%,-50%) rotate(${numberOr(overlay.rotation, 0)}deg)`;
+    element.style.transform = `translate(${-x}%,${-y}%) rotate(${numberOr(overlay.rotation, 0)}deg)`;
     const animation = ['zoom', 'pop', 'fade', 'slide'].includes(overlay.animation) ? overlay.animation : 'none';
     content.className = `overlay-content${animation === 'none' ? '' : ` animate-${animation}`}`;
-    const animationDuration = animation === 'fade' ? Math.max(.1, interval.end - interval.start) : Math.max(.05, numberOr(overlay.animationDuration, .35));
-    content.style.setProperty('--overlay-anim-duration', `${animationDuration}s`);
-    content.style.animationDelay = `-${Math.min(Math.max(0, state.current - interval.start), animationDuration)}s`;
-    image.src = overlay.src; image.alt = ''; image.draggable = false;
+    const elapsed = Math.max(0, state.current - interval.start), intervalLength = interval.end - interval.start;
+    content.style.setProperty('--overlay-slide-distance', `${100 / size * 100}%`);
+    if (animation === 'fade') {
+      const fade = Math.min(Math.max(.05, numberOr(overlay.animationDuration, .35)), Math.max(.05, intervalLength / 2));
+      content.style.setProperty('--overlay-fade-duration', `${fade}s`);
+      content.style.animationDelay = `-${Math.min(elapsed, fade)}s`;
+      image.classList.add('overlay-fade-image'); image.style.setProperty('--overlay-fade-duration', `${fade}s`);
+      image.style.animationDelay = `${intervalLength - fade - elapsed}s`;
+    } else {
+      const animationDuration = Math.max(.05, numberOr(overlay.animationDuration, .35));
+      content.style.setProperty('--overlay-anim-duration', `${animationDuration}s`);
+      content.style.animationDelay = `-${Math.min(elapsed, animationDuration)}s`;
+    }
+    if (overlay.src) image.src = overlay.src; else if (overlay.emoji) image.src = emojiDataUrl(overlay.emoji);
+    image.alt = ''; image.draggable = false;
     content.append(image); element.append(content); layer.append(element);
   });
 }
-
 function newOverlayDraft() {
-  return { id: null, name: '', phrase: '', trigger: 'manual', start: state.current || 0, duration: 2.5, speechSegment: 0, assetId: null, src: '', emoji: '', width: 0, height: 0, x: 50, y: 60, size: 25, animation: 'zoom', animationDuration: .35, rotation: 0, opacity: 1, cutBehavior: 'whole', enabled: true };
+  return { id: null, name: '', phrase: '', trigger: 'manual', start: state.current || 0, duration: 2.5, speechDuration: null, speechSegment: 0, assetId: null, src: '', emoji: '', width: 0, height: 0, x: 50, y: 60, size: 25, animation: 'zoom', animationDuration: .35, rotation: 0, opacity: 1, cutBehavior: 'whole', enabled: true };
 }
 
 function imageSize(source) {
@@ -292,28 +337,65 @@ function updateOverlayDraftPreview() {
   preview.innerHTML = overlayDraft.src ? `<img src="${escapeHTML(overlayDraft.src)}" alt="Prévia do overlay">` : `<span>${icon('image', 28)}</span>`;
 }
 
-function updateOverlayFormVisibility() {
+function updateOverlayTimingSummary() {
+  const element = $('#overlay-timing-summary'); if (!element || !overlayDraft) return;
+  element.textContent = overlayTimingLabel(overlayDraft);
+  element.classList.toggle('empty', !OverlayUtils.overlayIntervals(overlayDraft, state.speechRanges, duration()).length);
+}
+
+function updateOverlayFormVisibility(syncSpeech = false) {
   if (!overlayDraft) return;
-  const speech = overlayDraft.trigger === 'speech';
+  const trigger = overlayDraft.trigger, speech = trigger === 'speech' || trigger === 'both';
   $$('.speech-only').forEach(element => { element.hidden = !speech; });
-  const start = $('#overlay-start'); if (start) start.disabled = speech;
-  if (speech) {
-    const range = state.speechRanges[Number(overlayDraft.speechSegment) || 0];
-    if (range) { overlayDraft.start = range.start; if (start) start.value = Number(range.start).toFixed(2); }
+  $$('.manual-only').forEach(element => { element.hidden = trigger === 'speech'; });
+  const start = $('#overlay-start'); if (start) start.disabled = trigger === 'speech';
+  const durationLabel = $('#overlay-duration-label'); if (durationLabel) durationLabel.textContent = trigger === 'speech' ? 'máxima dentro da fala' : trigger === 'both' ? 'manual (s)' : 'em segundos';
+  const length = $('#overlay-duration');
+  if (length) length.value = Number(trigger === 'speech' ? (overlayDraft.speechDuration ?? overlayDraft.duration) : overlayDraft.duration).toFixed(2);
+  const range = state.speechRanges[Number(overlayDraft.speechSegment) || 0];
+  if (trigger === 'speech' && range) {
+    overlayDraft.start = range.start;
+    if (syncSpeech) overlayDraft.speechDuration = clamp(range.end - range.start, .1, Math.max(.1, duration()));
+    if (start) start.value = Number(range.start).toFixed(2);
+    if (length && syncSpeech) length.value = Number(overlayDraft.speechDuration).toFixed(2);
+  } else if (trigger === 'both' && range && syncSpeech) {
+    overlayDraft.speechDuration = range.end - range.start;
   }
+  updateOverlayTimingSummary();
 }
 
 function updateOverlayOutputs() {
   if (!overlayDraft) return;
   const values = { 'overlay-x-value': `${overlayDraft.x}%`, 'overlay-y-value': `${overlayDraft.y}%`, 'overlay-size-value': `${overlayDraft.size}%`, 'overlay-rotation-value': `${overlayDraft.rotation}°`, 'overlay-opacity-value': `${Math.round(overlayDraft.opacity * 100)}%` };
   Object.entries(values).forEach(([id, value]) => { const element = $(`#${id}`); if (element) element.textContent = value; });
+  updateOverlayTimingSummary();
+}
+
+function overlayTimingLabel(overlay) {
+  const intervals = OverlayUtils.overlayIntervals(overlay, state.speechRanges, duration());
+  if (!intervals.length) return overlay.trigger === 'speech' ? 'Detecte a fala para escolher o intervalo.' : 'Defina o início e a duração.';
+  return intervals.map(interval => `${format(interval.start, true)} – ${format(interval.end, true)} (${short(interval.end - interval.start)})`).join(' + ');
 }
 
 function overlayModalHTML(editing) {
   const overlay = overlayDraft, selected = (value, current) => String(value) === String(current) ? 'selected' : '';
-  const speechOptions = state.speechRanges.length ? state.speechRanges.map((range, index) => `<option value="${index}" ${selected(index, overlay.speechSegment)}>Fala ${index + 1} • ${format(range.start, true)}–${format(range.end, true)}</option>`).join('') : '<option value="0">Analise o vídeo para detectar fala</option>';
-  const list = state.overlays.length ? state.overlays.map(item => `<div class="overlay-list-row${item.enabled === false ? ' disabled' : ''}"><span class="overlay-list-thumb">${item.src ? `<img src="${escapeHTML(item.src)}" alt="">` : escapeHTML(item.emoji || '✦')}</span><div><strong>${escapeHTML(item.name || item.phrase || 'Overlay')}</strong><small>${escapeHTML(item.phrase || (item.trigger === 'speech' ? 'Fala detectada' : 'Tempo manual'))} • ${short(item.duration)}</small></div><button class="icon-button" data-overlay-edit="${escapeHTML(item.id)}" title="Editar" aria-label="Editar overlay">${icon('settings', 15)}</button><button class="icon-button" data-overlay-delete="${escapeHTML(item.id)}" title="Excluir" aria-label="Excluir overlay">${icon('trash', 15)}</button></div>`).join('') : '<div class="overlay-empty">Nenhum overlay ainda. Escolha uma imagem ou emoji para começar.</div>';
-  return `<div class="overlay-modal-heading"><div><span class="modal-icon">${icon('image', 23)}</span><h2 id="modal-title">Falas & emojis</h2><p>Coloque imagens no momento certo da fala.</p></div><button class="button secondary small" id="new-overlay">${icon('plus', 15)} Novo</button></div><div class="overlay-list">${list}</div><div class="overlay-editor"><div class="overlay-media-row"><div class="overlay-draft-preview" id="overlay-draft-preview">${overlay.src ? `<img src="${escapeHTML(overlay.src)}" alt="Prévia do overlay">` : `<span>${icon('image', 28)}</span>`}</div><div class="overlay-media-controls"><input type="file" id="overlay-image-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden><button class="button secondary small" id="choose-overlay-image" type="button">${icon('upload', 15)} Escolher imagem</button><div class="emoji-entry"><input id="overlay-emoji" value="${escapeHTML(overlay.emoji || '😀')}" maxlength="16" aria-label="Emoji"><button class="button secondary small" id="use-overlay-emoji" type="button">Usar emoji</button></div><div class="emoji-shortcuts">${['😀','😂','😍','🔥','👏','❤️','🎉','🤯'].map(emoji => `<button type="button" data-emoji="${emoji}">${emoji}</button>`).join('')}</div><small>PNG, JPG, WebP, GIF ou emoji. Tudo fica local.</small></div></div><div class="overlay-form-grid"><label class="overlay-field full">Nome<input id="overlay-name" value="${escapeHTML(overlay.name)}" placeholder="Ex.: Reação ao oi"></label><label class="overlay-field full">Frase ou legenda<input id="overlay-phrase" value="${escapeHTML(overlay.phrase)}" placeholder="Ex.: oi, tá beleza"></label><label class="overlay-field">Gatilho<select id="overlay-trigger"><option value="manual" ${selected('manual', overlay.trigger)}>Frase + tempo manual</option><option value="speech" ${selected('speech', overlay.trigger)}>Quando detectar fala</option></select></label><label class="overlay-field">Duração (s)<input id="overlay-duration" type="number" min="0.1" max="3600" step="0.1" value="${numberOr(overlay.duration, 2.5)}"></label><label class="overlay-field">Início (s)<input id="overlay-start" type="number" min="0" max="3600" step="0.1" value="${numberOr(overlay.start, 0)}"></label><label class="overlay-field speech-only">Trecho de fala<select id="overlay-speech-segment">${speechOptions}</select></label><label class="overlay-field">Animação<select id="overlay-animation">${[['none','Sem animação'],['zoom','Zoom'],['pop','Pop'],['fade','Fade in/out'],['slide','Deslizar']].map(([value,label]) => `<option value="${value}" ${selected(value, overlay.animation)}>${label}</option>`).join('')}</select></label><label class="overlay-field">Duração da animação (s)<input id="overlay-animation-duration" type="number" min="0.05" max="3" step="0.05" value="${numberOr(overlay.animationDuration, .35)}"></label><label class="overlay-field">Cortes sobrepostos<select id="overlay-cut-behavior"><option value="whole" ${selected('whole', overlay.cutBehavior)}>Desativar corte inteiro</option><option value="region" ${selected('region', overlay.cutBehavior)}>Desativar só a região</option><option value="keep" ${selected('keep', overlay.cutBehavior)}>Manter cortes</option></select></label><label class="overlay-field check-field"><input id="overlay-enabled" type="checkbox" ${overlay.enabled !== false ? 'checked' : ''}> Overlay ativo</label></div><div class="overlay-sliders"><label>Posição horizontal <output id="overlay-x-value">${numberOr(overlay.x, 50)}%</output><input id="overlay-x" type="range" min="0" max="100" step="1" value="${numberOr(overlay.x, 50)}"></label><label>Posição vertical <output id="overlay-y-value">${numberOr(overlay.y, 60)}%</output><input id="overlay-y" type="range" min="0" max="100" step="1" value="${numberOr(overlay.y, 60)}"></label><label>Tamanho (largura) <output id="overlay-size-value">${numberOr(overlay.size, 25)}%</output><input id="overlay-size" type="range" min="1" max="90" step="1" value="${numberOr(overlay.size, 25)}"></label><label>Rotação <output id="overlay-rotation-value">${numberOr(overlay.rotation, 0)}°</output><input id="overlay-rotation" type="range" min="-180" max="180" step="1" value="${numberOr(overlay.rotation, 0)}"></label><label>Opacidade <output id="overlay-opacity-value">${Math.round(numberOr(overlay.opacity, 1) * 100)}%</output><input id="overlay-opacity" type="range" min="5" max="100" step="5" value="${Math.round(numberOr(overlay.opacity, 1) * 100)}"></label></div><p class="overlay-note">A frase exata é configurada manualmente. No gatilho por fala, o app usa os trechos de voz detectados; ele não transcreve as palavras.</p></div><div class="overlay-modal-actions"><button class="button primary" id="save-overlay" type="button">${icon('check', 16)} ${editing ? 'Salvar alterações' : 'Adicionar overlay'}</button>${editing ? '<button class="button secondary small" id="delete-current-overlay" type="button">Excluir</button>' : ''}</div>`;
+  const trigger = ['manual', 'speech', 'both'].includes(overlay.trigger) ? overlay.trigger : 'manual';
+  const speechOptions = state.speechRanges.length ? state.speechRanges.map((range, index) => `<option value="${index}" ${selected(index, overlay.speechSegment)}>Fala ${index + 1} • ${format(range.start, true)}–${format(range.end, true)}</option>`).join('') : '<option value="0">Nenhum trecho detectado</option>';
+  const list = state.overlays.length ? state.overlays.map(item => `<div class="overlay-list-row${item.enabled === false ? ' disabled' : ''}"><span class="overlay-list-thumb">${item.src ? `<img src="${escapeHTML(item.src)}" alt="">` : escapeHTML(item.emoji || '✦')}</span><div><strong>${escapeHTML(item.name || item.phrase || 'Overlay')}</strong><small>${escapeHTML(overlayTimingLabel(item))}</small></div><button class="icon-button" data-overlay-edit="${escapeHTML(item.id)}" title="Editar" aria-label="Editar overlay">${icon('settings', 15)}</button><button class="icon-button" data-overlay-delete="${escapeHTML(item.id)}" title="Excluir" aria-label="Excluir overlay">${icon('trash', 15)}</button></div>`).join('') : '<div class="overlay-empty">Nenhum overlay ainda. Escolha uma imagem ou emoji para começar.</div>';
+  return `<div class="overlay-modal-heading"><div><span class="modal-icon">${icon('image', 23)}</span><h2 id="modal-title">Falas & emojis</h2><p>Escolha uma imagem e defina exatamente quando ela aparece.</p></div><button class="button secondary small" id="new-overlay">${icon('plus', 15)} Novo</button></div>
+  <div class="overlay-list">${list}</div>
+  <div class="overlay-editor">
+    <div class="overlay-media-row"><div class="overlay-draft-preview" id="overlay-draft-preview">${overlay.src ? `<img src="${escapeHTML(overlay.src)}" alt="Prévia do overlay">` : `<span>${icon('image', 28)}</span>`}</div><div class="overlay-media-controls"><input type="file" id="overlay-image-input" accept="image/png,image/jpeg,image/webp,image/gif" hidden><button class="button secondary small" id="choose-overlay-image" type="button">${icon('upload', 15)} Escolher imagem</button><div class="emoji-entry"><input id="overlay-emoji" value="${escapeHTML(overlay.emoji || '😀')}" maxlength="16" aria-label="Emoji"><button class="button secondary small" id="use-overlay-emoji" type="button">Usar emoji</button></div><div class="emoji-shortcuts">${['😀','😂','😍','🔥','👏','❤️','🎉','🤯'].map(emoji => `<button type="button" data-emoji="${emoji}" aria-label="Usar ${emoji}">${emoji}</button>`).join('')}</div><small>PNG, JPG, WebP, GIF ou emoji. Tudo fica local.</small></div></div>
+    <div class="overlay-form-grid overlay-basics"><label class="overlay-field full">Nome<input id="overlay-name" value="${escapeHTML(overlay.name)}" placeholder="Ex.: Reação ao oi"></label><label class="overlay-field full">Frase ou legenda <span class="field-hint">referência manual; o app não transcreve</span><input id="overlay-phrase" value="${escapeHTML(overlay.phrase)}" placeholder="Ex.: oi, tá beleza"></label><label class="overlay-field full">Quando a imagem aparece?<select id="overlay-trigger"><option value="manual" ${selected('manual', trigger)}>No tempo manual</option><option value="speech" ${selected('speech', trigger)}>Durante a fala detectada</option><option value="both" ${selected('both', trigger)}>Tempo manual + fala detectada</option></select></label></div>
+    <div class="overlay-timing-summary" id="overlay-timing-summary">${escapeHTML(overlayTimingLabel(overlay))}</div>
+    <div class="overlay-form-grid overlay-timing-grid"><label class="overlay-field manual-only">Início (s)<input id="overlay-start" type="number" min="0" max="3600" step="0.1" value="${numberOr(overlay.start, 0)}"></label><label class="overlay-field">Duração <span class="field-hint" id="overlay-duration-label">${trigger === 'speech' ? 'máxima dentro da fala' : trigger === 'both' ? 'manual (s)' : 'em segundos'}</span><input id="overlay-duration" type="number" min="0.1" max="3600" step="0.1" value="${numberOr(trigger === 'speech' ? (overlay.speechDuration ?? overlay.duration) : overlay.duration, 2.5)}"></label><label class="overlay-field speech-only">Trecho de fala<select id="overlay-speech-segment">${speechOptions}</select></label></div>
+    <div class="overlay-timing-actions manual-only"><button class="button secondary small" id="overlay-now" type="button">${icon('clock', 14)} Início = tempo atual</button><button class="button secondary small" id="overlay-end-now" type="button">Fim = tempo atual</button></div>
+    <button class="button secondary small speech-only" id="detect-speech" type="button">${icon('mic', 14)} Detectar fala novamente</button>
+    <details class="overlay-appearance"><summary>Aparência, posição e animação</summary><div class="overlay-form-grid"><label class="overlay-field">Animação<select id="overlay-animation">${[['none','Sem animação'],['zoom','Zoom'],['pop','Pop'],['fade','Fade in/out'],['slide','Deslizar']].map(([value,label]) => `<option value="${value}" ${selected(value, overlay.animation)}>${label}</option>`).join('')}</select></label><label class="overlay-field">Duração da animação (s)<input id="overlay-animation-duration" type="number" min="0.05" max="3" step="0.05" value="${numberOr(overlay.animationDuration, .35)}"></label><label class="overlay-field full">Cortes sobrepostos<select id="overlay-cut-behavior"><option value="whole" ${selected('whole', overlay.cutBehavior)}>Desativar corte inteiro</option><option value="region" ${selected('region', overlay.cutBehavior)}>Desativar só a região</option><option value="keep" ${selected('keep', overlay.cutBehavior)}>Manter cortes</option></select></label></div><div class="overlay-sliders"><label>Posição horizontal <output id="overlay-x-value">${numberOr(overlay.x, 50)}%</output><input id="overlay-x" type="range" min="0" max="100" step="1" value="${numberOr(overlay.x, 50)}"></label><label>Posição vertical <output id="overlay-y-value">${numberOr(overlay.y, 60)}%</output><input id="overlay-y" type="range" min="0" max="100" step="1" value="${numberOr(overlay.y, 60)}"></label><label>Tamanho (largura) <output id="overlay-size-value">${numberOr(overlay.size, 25)}%</output><input id="overlay-size" type="range" min="1" max="90" step="1" value="${numberOr(overlay.size, 25)}"></label><label>Rotação <output id="overlay-rotation-value">${numberOr(overlay.rotation, 0)}°</output><input id="overlay-rotation" type="range" min="-180" max="180" step="1" value="${numberOr(overlay.rotation, 0)}"></label><label>Opacidade <output id="overlay-opacity-value">${Math.round(numberOr(overlay.opacity, 1) * 100)}%</output><input id="overlay-opacity" type="range" min="5" max="100" step="5" value="${Math.round(numberOr(overlay.opacity, 1) * 100)}"></label></div></details>
+    <label class="overlay-field check-field overlay-active-field"><input id="overlay-enabled" type="checkbox" ${overlay.enabled !== false ? 'checked' : ''}> Overlay ativo</label>
+    <p class="overlay-note">O tempo manual define a frase ou palavra exata. A fala detectada indica somente presença de voz; não há transcrição. No modo combinado, a imagem aparece nos dois intervalos.</p>
+  </div>
+  <div class="overlay-modal-actions"><button class="button primary" id="save-overlay" type="button">${icon('check', 16)} ${editing ? 'Salvar alterações' : 'Adicionar overlay'}</button>${editing ? '<button class="button secondary small" id="delete-current-overlay" type="button">Excluir</button>' : ''}</div>`;
 }
 
 function openOverlays(editId = null) {
@@ -321,17 +403,60 @@ function openOverlays(editId = null) {
   if (!video.paused) video.pause();
   const existing = editId ? state.overlays.find(item => item.id === editId) : null;
   overlayDraft = existing ? { ...existing } : newOverlayDraft();
-  showModal(overlayModalHTML(!!existing), true); updateOverlayFormVisibility(); updateOverlayOutputs(); bindOverlayEditor(!!existing);
+  if (!['manual', 'speech', 'both'].includes(overlayDraft.trigger)) overlayDraft.trigger = 'manual';
+  showModal(overlayModalHTML(!!existing), true);
+  updateOverlayFormVisibility(!existing); updateOverlayOutputs(); bindOverlayEditor(!!existing);
+}
+
+async function detectOverlaySpeech() {
+  const draft = overlayDraft;
+  if (!draft || !state.meta || state.loading) return;
+  const button = $('#detect-speech'); if (button) button.disabled = true;
+  await analyze(false);
+  if (overlayDraft !== draft) return;
+  draft.speechSegment = clamp(Number(draft.speechSegment) || 0, 0, Math.max(0, state.speechRanges.length - 1));
+  showModal(overlayModalHTML(!!draft.id), true);
+  updateOverlayFormVisibility(false); updateOverlayOutputs(); bindOverlayEditor(!!draft.id);
+  toast(state.speechRanges.length ? `${state.speechRanges.length} trechos de fala prontos para usar.` : 'Nenhum trecho de fala foi detectado. Você pode usar o tempo manual.', !state.speechRanges.length);
 }
 
 function bindOverlayEditor(editing) {
   if ($('#new-overlay')) $('#new-overlay').onclick = () => openOverlays();
   $$('[data-overlay-edit]').forEach(button => { button.onclick = () => openOverlays(button.dataset.overlayEdit); });
   $$('[data-overlay-delete]').forEach(button => { button.onclick = () => deleteOverlay(button.dataset.overlayDelete); });
-  const bind = (id, key, parse = value => value, event = 'input') => { const element = $(`#${id}`); if (!element) return; element.addEventListener(event, () => { overlayDraft[key] = parse(element.type === 'checkbox' ? element.checked : element.value); if (id === 'overlay-trigger') updateOverlayFormVisibility(); if (element.type === 'range') updateOverlayOutputs(); }); };
-  bind('overlay-name', 'name'); bind('overlay-phrase', 'phrase'); bind('overlay-trigger', 'trigger', value => value, 'change'); bind('overlay-duration', 'duration', Number); bind('overlay-start', 'start', Number); bind('overlay-speech-segment', 'speechSegment', Number, 'change'); bind('overlay-animation', 'animation', value => value, 'change'); bind('overlay-animation-duration', 'animationDuration', Number); bind('overlay-cut-behavior', 'cutBehavior', value => value, 'change'); bind('overlay-enabled', 'enabled', value => value, 'change');
+  const bind = (id, key, parse = value => value, event = 'input') => {
+    const element = $(`#${id}`); if (!element) return;
+    element.addEventListener(event, () => {
+      if (!overlayDraft) return;
+      overlayDraft[key] = parse(element.type === 'checkbox' ? element.checked : element.value);
+      if (id === 'overlay-trigger') updateOverlayFormVisibility(true);
+      if (id === 'overlay-start' || id === 'overlay-duration') updateOverlayTimingSummary();
+      if (element.type === 'range') updateOverlayOutputs();
+    });
+  };
+  bind('overlay-name', 'name'); bind('overlay-phrase', 'phrase'); bind('overlay-trigger', 'trigger', value => value, 'change'); bind('overlay-start', 'start', Number); bind('overlay-animation', 'animation', value => value, 'change'); bind('overlay-animation-duration', 'animationDuration', Number); bind('overlay-cut-behavior', 'cutBehavior', value => value, 'change'); bind('overlay-enabled', 'enabled', value => value, 'change');
   bind('overlay-x', 'x', Number); bind('overlay-y', 'y', Number); bind('overlay-size', 'size', Number); bind('overlay-rotation', 'rotation', Number); bind('overlay-opacity', 'opacity', value => Number(value) / 100);
-  $('#overlay-speech-segment').addEventListener('change', () => { const range = state.speechRanges[Number(overlayDraft.speechSegment) || 0]; if (range) { overlayDraft.start = range.start; $('#overlay-start').value = Number(range.start).toFixed(2); } });
+  $('#overlay-duration')?.addEventListener('input', event => {
+    if (!overlayDraft) return;
+    if (overlayDraft.trigger === 'speech') overlayDraft.speechDuration = Number(event.target.value);
+    else overlayDraft.duration = Number(event.target.value);
+    updateOverlayTimingSummary();
+  });
+  $('#overlay-speech-segment')?.addEventListener('change', event => {
+    if (!overlayDraft) return;
+    overlayDraft.speechSegment = Number(event.target.value) || 0;
+    updateOverlayFormVisibility(true); updateOverlayTimingSummary();
+  });
+  $('#overlay-now')?.addEventListener('click', () => {
+    if (!overlayDraft || overlayDraft.trigger === 'speech') return;
+    overlayDraft.start = state.current; $('#overlay-start').value = overlayDraft.start.toFixed(2); updateOverlayTimingSummary();
+  });
+  $('#overlay-end-now')?.addEventListener('click', () => {
+    if (!overlayDraft || overlayDraft.trigger === 'speech') return;
+    overlayDraft.duration = clamp(state.current - overlayDraft.start, .1, Math.max(.1, duration() - overlayDraft.start));
+    $('#overlay-duration').value = overlayDraft.duration.toFixed(2); updateOverlayTimingSummary();
+  });
+  $('#detect-speech')?.addEventListener('click', detectOverlaySpeech);
   $('#choose-overlay-image').onclick = () => $('#overlay-image-input').click();
   $('#overlay-image-input').onchange = async event => { const file = event.target.files[0]; if (!file) return; try { const url = URL.createObjectURL(file); let dimensions; try { dimensions = await imageSize(url); } finally { URL.revokeObjectURL(url); } await storeOverlayAsset({ data: await file.arrayBuffer(), name: file.name, ...dimensions }); } catch (error) { toast(error.message, true); } };
   const useEmoji = async () => { const emoji = $('#overlay-emoji').value.trim(); if (!emoji) return toast('Digite ou escolha um emoji.', true); if (Array.from(emoji).length > 8) return toast('Use um emoji ou uma sequência curta.', true); const dataUrl = emojiDataUrl(emoji); await storeOverlayAsset({ data: dataUrlBuffer(dataUrl), name: 'emoji.png', width: 256, height: 256, emoji }); };
@@ -343,17 +468,27 @@ function bindOverlayEditor(editing) {
 function saveOverlayDraft() {
   if (!overlayDraft || !state.meta) return;
   if (!overlayDraft.assetId) return toast('Escolha uma imagem ou use um emoji antes de salvar.', true);
+  const value = (id, fallback) => numberOr($(`#${id}`)?.value, fallback);
   overlayDraft.phrase = $('#overlay-phrase').value.trim();
   overlayDraft.name = $('#overlay-name').value.trim() || overlayDraft.phrase || 'Overlay';
-  overlayDraft.start = clamp(numberOr(overlayDraft.start, 0), 0, duration());
-  overlayDraft.duration = clamp(numberOr(overlayDraft.duration, 2.5), .1, Math.max(.1, duration()));
-  overlayDraft.x = clamp(numberOr(overlayDraft.x, 50), 0, 100); overlayDraft.y = clamp(numberOr(overlayDraft.y, 60), 0, 100); overlayDraft.size = clamp(numberOr(overlayDraft.size, 25), 1, 90);
-  overlayDraft.rotation = clamp(numberOr(overlayDraft.rotation, 0), -180, 180); overlayDraft.opacity = clamp(numberOr(overlayDraft.opacity, 1), .05, 1); overlayDraft.animationDuration = clamp(numberOr(overlayDraft.animationDuration, .35), .05, 3);
+  overlayDraft.trigger = $('#overlay-trigger').value;
+  overlayDraft.speechSegment = Number($('#overlay-speech-segment')?.value) || 0;
+  overlayDraft.start = clamp(value('overlay-start', overlayDraft.start), 0, duration());
+  const durationValue = clamp(value('overlay-duration', overlayDraft.trigger === 'speech' ? (overlayDraft.speechDuration ?? overlayDraft.duration) : overlayDraft.duration), .1, Math.max(.1, duration()));
+  if (overlayDraft.trigger === 'speech') {
+    overlayDraft.speechDuration = durationValue;
+    const range = state.speechRanges[overlayDraft.speechSegment];
+    if (range) overlayDraft.speechDuration = clamp(overlayDraft.speechDuration, .1, Math.max(.1, range.end - range.start));
+  } else overlayDraft.duration = durationValue;
+  overlayDraft.x = clamp(value('overlay-x', overlayDraft.x), 0, 100); overlayDraft.y = clamp(value('overlay-y', overlayDraft.y), 0, 100); overlayDraft.size = clamp(value('overlay-size', overlayDraft.size), 1, 90);
+  overlayDraft.rotation = clamp(value('overlay-rotation', overlayDraft.rotation), -180, 180); overlayDraft.opacity = clamp(value('overlay-opacity', overlayDraft.opacity * 100) / 100, .05, 1); overlayDraft.animationDuration = clamp(value('overlay-animation-duration', overlayDraft.animationDuration), .05, 3);
   overlayDraft.id = overlayDraft.id || `overlay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  overlayDraft.enabled = $('#overlay-enabled').checked;
+  overlayDraft.enabled = $('#overlay-enabled')?.checked !== false;
+  delete overlayDraft.end;
   snapshot(); const index = state.overlays.findIndex(item => item.id === overlayDraft.id);
   if (index >= 0) state.overlays[index] = { ...overlayDraft }; else state.overlays.push({ ...overlayDraft });
-  const trigger = overlayDraft.trigger; closeModal(); renderAll(); toast(trigger === 'speech' && !state.speechRanges.length ? 'Overlay salvo. Detecte os cortes para ativar o gatilho de fala.' : 'Overlay salvo na linha do tempo.');
+  const trigger = overlayDraft.trigger; closeModal(); renderAll();
+  toast(trigger !== 'manual' && !state.speechRanges.length ? 'Overlay salvo. Detecte a fala para ativar o intervalo automático.' : 'Overlay salvo na linha do tempo.');
 }
 
 function deleteOverlay(id) {
@@ -366,6 +501,7 @@ function initOverlayEvents() {
 
 function initEvents() {
   initOverlayEvents();
+  $('#theme-toggle').onclick = () => setTheme(!document.body.classList.contains('theme-light'));
   $('#brand').onclick=e=>{e.preventDefault();toast('Corta Rápido • editor portátil de cortes.');}; $('#project-name').addEventListener('keydown',e=>{if(e.key==='Enter')e.target.blur();});
   $('#import-card').onclick=openVideo; $('#replace-file').onclick=openVideo; $('#nav-media').onclick=openVideo; $('#file-input').onchange=e=>upload(e.target.files[0]);
   ['dragenter','dragover'].forEach(name=>document.addEventListener(name,e=>{e.preventDefault();if(e.dataTransfer?.types.includes('Files'))$('#import-card').classList.add('dragover');})); document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#import-card').classList.remove('dragover');}); document.addEventListener('drop',e=>{e.preventDefault();$('#import-card').classList.remove('dragover');const file=e.dataTransfer?.files[0];if(file)upload(file);});
@@ -380,4 +516,4 @@ function initEvents() {
   document.addEventListener('keydown',e=>{if(!$('#modal-backdrop').hidden){if(e.key==='Escape')closeModal();return;}if(['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;if(e.key==='Escape'){if(!$('#modal-backdrop').hidden)closeModal();else {state.selection=null;renderSelection();}return;}if(e.key===' '){e.preventDefault();play();}if(e.key.toLowerCase()==='i'){state.selection={start:state.current,end:state.selection?.end||Math.min(state.current+1,duration())};renderSelection();}if(e.key.toLowerCase()==='o'){state.selection={start:state.selection?.start||Math.max(0,state.current-1),end:state.current};if(state.selection.end<state.selection.start)[state.selection.start,state.selection.end]=[state.selection.end,state.selection.start];renderSelection();}if(e.key==='Delete'||e.key==='Backspace'){e.preventDefault();removeSelection();}if(e.ctrlKey&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?redo():undo();}if(e.key==='+'||e.key==='=')setZoom(state.zoom+.25);if(e.key==='-')setZoom(state.zoom-.25);if(e.key==='?')help();});
 }
 function sizePreview() { const stage=$('#preview-stage'), frame=$('#video-frame'); const ratio=state.meta ? state.meta.width/state.meta.height : 16/9; const width=Math.min(stage.clientWidth,stage.clientHeight*ratio); frame.style.width=`${Math.max(1,width)}px`; frame.style.height=`${Math.max(1,width/ratio)}px`; state.timelineWidth=$('#timeline-inner').clientWidth || state.timelineWidth || 1; renderPlayhead(); }
-window.addEventListener('resize',sizePreview); new ResizeObserver(sizePreview).observe($('#preview-stage')); window.icons.hydrateIcons(); initEvents(); syncToggles(); renderTimeline(); sizePreview(); loadDemo();
+window.addEventListener('resize',sizePreview); new ResizeObserver(sizePreview).observe($('#preview-stage')); window.icons.hydrateIcons(); initTheme(); initEvents(); syncToggles(); renderTimeline(); sizePreview(); loadDemo();

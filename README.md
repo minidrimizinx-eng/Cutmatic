@@ -15,9 +15,10 @@ Editor portátil para Windows 10/11 de 64 bits, com cortes de vídeo, overlays d
 3. Ative **Queda de volume** para remover trechos em que o áudio diminui após um nível mais alto. Ative **Queda de grave** para cortar quedas de energia abaixo de 200 Hz após grave anterior.
 4. Arraste na linha do tempo para selecionar um trecho. Use **Aplicar ao trecho** para detectar pausas menores e acelerar somente essa seleção (1,25×, 1,5× ou 2×). O restante continua em velocidade normal.
 5. Revise os cortes na lista e nas faixas laranjas da linha do tempo. Desmarque um corte para manter aquele trecho. **Remover** elimina uma seleção manual; **Restaurar todos** restaura os trechos removidos.
-6. Abra **Falas** na barra lateral ou o ícone de imagem na prévia. Envie uma imagem PNG/JPG/WebP/GIF ou escolha um emoji. Configure a frase, o início e a duração; use **Frase + tempo manual** ou **Quando detectar fala** para escolher um dos trechos de voz detectados.
+6. Abra **Falas** na barra lateral ou o ícone de imagem na prévia. Envie uma imagem PNG/JPG/WebP/GIF ou escolha um emoji. Configure a frase, o início e a duração; use **No tempo manual**, **Durante a fala detectada** ou **Tempo manual + fala detectada**. No modo combinado, a duração manual e a duração do trecho de fala são independentes. O resumo mostra os intervalos exatos antes de salvar.
 7. Escolha posição, tamanho, rotação, opacidade e animação (zoom, pop, fade ou deslizar). Em **Cortes sobrepostos**, você pode desativar o corte inteiro, somente a região sobreposta ou manter os cortes. A linha do tempo mostra os overlays e os cortes ajustados pelas imagens.
-8. Clique em **Exportar** e escolha o destino. O resultado é MP4 H.264/AAC, na resolução original, com os overlays e animações incorporados. O arquivo de origem nunca é sobrescrito.
+8. Use o botão de sol/lua no cabeçalho ou **Ajustes → Tema** para alternar entre o tema escuro minimalista e o **tema branco clean**. A escolha fica salva neste computador.
+9. Clique em **Exportar** e escolha o destino. O resultado é MP4 H.264/AAC, na resolução original, com os overlays e animações incorporados. O arquivo de origem nunca é sobrescrito.
 
 ## Atalhos
 
