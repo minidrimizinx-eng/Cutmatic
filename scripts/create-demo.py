@@ -72,7 +72,7 @@ from PIL import ImageDraw
 size=256
 icon=Image.new('RGBA',(size,size),(0,0,0,0))
 d=ImageDraw.Draw(icon)
-d.rounded_rectangle((8,8,248,248),radius=58,fill='#ff6848')
+d.rounded_rectangle((8,8,248,248),radius=58,fill='#111111',outline='#f5f5f5',width=4)
 # scissors, drawn as two white rings and crossed blades
 for center in [(83,169),(83,87)]:
     d.ellipse((center[0]-22,center[1]-22,center[0]+22,center[1]+22),outline='white',width=12)

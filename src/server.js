@@ -39,7 +39,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/thumb/')) { const parts = p.split('/'); return serve(res, backend.get(parts[3]).thumbnails[Number(parts[4])], req); }
     if (p.startsWith('/assets/')) { const file = path.join(root, p); if (file.startsWith(path.join(root, 'assets') + path.sep)) return serve(res, file, req); }
     if (p === '/' || p === '/index.html') return serve(res, path.join(renderer, 'index.html'), req);
-    if (['/styles.css', '/app.js', '/icons.js'].includes(p)) return serve(res, path.join(renderer, p.slice(1)), req);
+    if (['/styles.css', '/theme.css', '/app.js', '/icons.js'].includes(p)) return serve(res, path.join(renderer, p.slice(1)), req);
     res.writeHead(404); res.end('Não encontrado');
   } catch (error) { console.error(error.message); json(res, { error: error.message }, 400); }
 });
