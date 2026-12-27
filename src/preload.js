@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('cortaAPI', {
   preparePreview: id => ipcRenderer.invoke('prepare-preview', id),
   analyze: (id, options) => ipcRenderer.invoke('analyze', id, options),
   thumbnails: (id, count) => ipcRenderer.invoke('thumbnails', id, count),
+  addOverlayAsset: (id, name, data, dimensions) => ipcRenderer.invoke('add-overlay-asset', id, name, data, dimensions),
   mediaUrl: id => `corta-media://local/media/${id}`,
   posterUrl: id => `corta-media://local/poster/${id}`,
   thumbnailUrl: (id, index) => `corta-media://local/thumb/${id}/${index}`,

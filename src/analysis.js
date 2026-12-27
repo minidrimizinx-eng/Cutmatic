@@ -16,6 +16,22 @@ function inRegions(t, regions = []) {
   return regions.some(r => t >= r.start && t < r.end);
 }
 
+function speechRangesFromFrames(frames = [], duration = Infinity, threshold = .4) {
+  const ranges = [], total = Number.isFinite(Number(duration)) ? Math.max(0, Number(duration)) : Infinity;
+  let start = null;
+  for (let i = 0; i <= frames.length; i++) {
+    const frame = frames[i], time = i * FRAME;
+    const active = !!frame && time < total && Number(frame.speech) >= Number(threshold);
+    if (active && start === null) start = time;
+    if (!active && start !== null) {
+      const end = Math.min(time, total);
+      if (end - start >= .12) ranges.push({ start, end });
+      start = null;
+    }
+  }
+  return ranges;
+}
+
 function analyzeFrames(frames, duration, options = {}) {
   const opt = defaults(options);
   const total = Math.max(0, Number(duration) || 0);
@@ -121,4 +137,4 @@ function waveformFromFrames(frames, count = 220) {
   });
 }
 
-module.exports = { FRAME, db, clamp, defaults, inRegions, analyzeFrames, mergeIntervals, activeCuts, keepSegments, outputDuration, waveformFromFrames };
+module.exports = { FRAME, db, clamp, defaults, inRegions, speechRangesFromFrames, analyzeFrames, mergeIntervals, activeCuts, keepSegments, outputDuration, waveformFromFrames };

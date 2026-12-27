@@ -3,7 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
-const { FRAME, db, defaults, analyzeFrames, activeCuts, keepSegments, waveformFromFrames } = require('./analysis');
+const { FRAME, db, defaults, analyzeFrames, activeCuts, keepSegments, waveformFromFrames, speechRangesFromFrames } = require('./analysis');
 const { speechScores } = require('./vad');
 
 let ffmpegPath;
@@ -102,7 +102,8 @@ async function analyze(file, options = {}, progress = () => {}) {
   }
   const cuts = analyzeFrames(frames, meta.duration, defaults(options));
   progress({ phase: 'done', percent: 100, message: 'Análise concluída.' });
-  return { ...meta, cuts, waveform: waveformFromFrames(frames, 320), frames };
+  const speechRanges = options.speech !== false ? speechRangesFromFrames(frames, meta.duration, options.speechThreshold) : [];
+  return { ...meta, cuts, waveform: waveformFromFrames(frames, 320), frames, speechRanges };
 }
 
 async function thumbnail(file, time, output) {
@@ -126,15 +127,65 @@ async function createPreview(file, output) {
 
 function ffTime(n) { return Math.max(0, n).toFixed(3); }
 
-async function exportVideo(file, output, { cuts = [], manual = [], duration, fast = false, fastRegions = [], quality = 'high', hasAudio = true, onProgress = () => {} } = {}) {
+function filterQuote(value) {
+  return `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+function overlayScaleExpression(overlay, baseWidth, start) {
+  const animation = overlay.animation || 'none';
+  if (!['zoom', 'pop'].includes(animation)) return null;
+  const anim = Math.max(.05, Number(overlay.animationDuration) || .3);
+  const progress = `min(1,max(0,(t-${start})/${anim}))`;
+  if (animation === 'zoom') return `max(2,trunc((${baseWidth})*(0.55+0.45*${progress})/2)*2)`;
+  const settle = `min(1,max(0,(t-${start}-${anim})/${anim}))`;
+  return `max(2,trunc((${baseWidth})*if(lt(t,${start + anim}),1.15*${progress},1.15-0.15*${settle})/2)*2)`;
+}
+
+function addOverlayFilters(currentVideo, overlays, videoWidth, filters) {
+  overlays.forEach((overlay, index) => {
+    const start = Math.max(0, Number(overlay.start) || 0);
+    const end = Math.max(start + .1, Number(overlay.end) || start + 1);
+    const animation = ['none', 'zoom', 'pop', 'fade', 'slide'].includes(overlay.animation) ? overlay.animation : 'none';
+    const anim = Math.max(.05, Number(overlay.animationDuration) || .3);
+    const baseWidth = Math.max(2, Math.round(videoWidth * Math.max(1, Math.min(90, Number(overlay.size) || 25)) / 100));
+    const input = `[${index + 1}:v]`, image = `[overlay-image-${index}]`, next = `[overlay-base-${index}]`;
+    let chain = `${input}setpts=PTS+${start}/TB,format=rgba`;
+    if (animation === 'fade') {
+      const fade = Math.min(anim, Math.max(.05, (end - start) / 2));
+      chain += `,fade=t=in:st=${start}:d=${fade}:alpha=1,fade=t=out:st=${Math.max(start, end - fade)}:d=${fade}:alpha=1`;
+    }
+    const scaleExpression = overlayScaleExpression(overlay, baseWidth, start);
+    chain += scaleExpression ? `,scale=w=${filterQuote(scaleExpression)}:h=-2:eval=frame` : `,scale=${baseWidth}:-2`;
+    chain += `,colorchannelmixer=aa=${Math.max(.05, Math.min(1, Number(overlay.opacity) || 1))}`;
+    const rotation = Number(overlay.rotation) || 0;
+    if (Math.abs(rotation) > .01) chain += `,rotate=${rotation}*PI/180:ow=rotw(iw):oh=roth(ih):c=0x00000000`;
+    filters.push(`${chain}${image}`);
+    const x = Math.max(0, Math.min(100, Number(overlay.x) || 50));
+    const y = Math.max(0, Math.min(100, Number(overlay.y) || 50));
+    let xExpression = `(main_w-overlay_w)*${x}/100`, yExpression = `(main_h-overlay_h)*${y}/100`;
+    if (animation === 'slide') {
+      const progress = `min(1,max(0,(t-${start})/${anim}))`;
+      xExpression = `(main_w-overlay_w)*${x}/100+(1-${progress})*main_w`;
+    }
+    const enable = filterQuote(`between(t,${start},${end})`);
+    filters.push(`${currentVideo}${image}overlay=x=${filterQuote(xExpression)}:y=${filterQuote(yExpression)}:enable=${enable}:eof_action=repeat:shortest=1${next}`);
+    currentVideo = next;
+  });
+  return currentVideo;
+}
+
+async function exportVideo(file, output, { cuts = [], manual = [], duration, fast = false, fastRegions = [], quality = 'high', hasAudio = true, overlays = [], width = 1920, height = 1080, fps = 30, onProgress = () => {} } = {}) {
   const merged = activeCuts(cuts, manual, duration);
   const segments = keepSegments(duration, merged, fastRegions, fast);
   if (!segments.length) throw new Error('Todos os trechos foram removidos. Restaure pelo menos um corte antes de exportar.');
+  const validOverlays = (Array.isArray(overlays) ? overlays : []).filter(overlay => overlay && overlay.enabled !== false && overlay.path && Number.isFinite(Number(overlay.start)) && Number(overlay.end) > Number(overlay.start)).slice(0, 30);
   const args = ['-hide_banner', '-y', '-i', file];
+  for (const overlay of validOverlays) args.push('-loop', '1', '-framerate', String(Math.max(1, Math.min(60, Number(fps) || 30))), '-i', overlay.path);
   const filters = [], video = [], audio = [];
+  const currentVideo = addOverlayFilters('[0:v]', validOverlays, Math.max(16, Number(width) || 1920), filters);
   const split = segments.length > 1 ? `split=${segments.length}` : 'null';
   const asplit = segments.length > 1 ? `asplit=${segments.length}` : 'anull';
-  filters.push(`[0:v]${split}${segments.length > 1 ? segments.map((_,i) => `[v${i}]`).join('') : '[v0]'}`);
+  filters.push(`${currentVideo}${split}${segments.length > 1 ? segments.map((_,i) => `[v${i}]`).join('') : '[v0]'}`);
   if (hasAudio) filters.push(`[0:a:0]${asplit}${segments.length > 1 ? segments.map((_,i) => `[a${i}]`).join('') : '[a0]'}`);
   segments.forEach((s, i) => {
     const speed = Math.max(.5, Math.min(2, Number(s.speed) || 1));

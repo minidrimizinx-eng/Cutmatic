@@ -26,7 +26,7 @@ app.whenReady().then(() => {
     try {
       const parts = new URL(request.url).pathname.split('/').filter(Boolean);
       const item = backend.get(parts[1]);
-      const file = parts[0] === 'poster' ? item.poster : parts[0] === 'thumb' ? item.thumbnails[Number(parts[2])] : parts[0] === 'sprite' ? item.thumbnailSprite : item.preview;
+      const file = parts[0] === 'overlay' ? backend.overlayFile(parts[1], parts[2]) : parts[0] === 'poster' ? item.poster : parts[0] === 'thumb' ? item.thumbnails[Number(parts[2])] : parts[0] === 'sprite' ? item.thumbnailSprite : item.preview;
       if (!file || !fs.existsSync(file)) return callback({ error: -6 });
       callback({ path: file });
     } catch (error) { console.error('Media protocol:', error.message); callback({ error: -6 }); }
@@ -69,6 +69,7 @@ app.whenReady().then(() => {
   ipcMain.handle('prepare-preview', (_, id) => backend.preparePreview(id));
   ipcMain.handle('analyze', (_, id, options) => backend.analyze(id, options));
   ipcMain.handle('thumbnails', (_, id, count) => backend.thumbnails(id, count));
+  ipcMain.handle('add-overlay-asset', (_, id, name, data, dimensions) => backend.addOverlayAsset(id, Buffer.from(data), name, dimensions));
   ipcMain.handle('save-dialog', async (_, name) => {
     const result = await dialog.showSaveDialog(window, { title: 'Exportar vídeo', defaultPath: path.join(app.getPath('videos'), name || 'corta-rapido.mp4'), filters: [{ name: 'Vídeo MP4', extensions: ['mp4'] }] });
     return result.canceled ? null : result.filePath;

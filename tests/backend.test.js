@@ -57,3 +57,16 @@ test('converte formato compativel somente quando preparePreview é chamado', asy
     fs.rmSync(input, { force: true });
   }
 });
+
+test('armazena imagens de overlay localmente e expõe o arquivo para o player', async () => {
+  const backend = createBackend({ desktop: true });
+  const meta = await backend.import(demo, 'teste.mp4');
+  const item = backend.get(meta.id);
+  try {
+    const image = fs.readFileSync(path.join(__dirname, '..', 'assets', 'icon.png'));
+    const asset = await backend.addOverlayAsset(meta.id, image, 'emoji.png', { width: 64, height: 64 });
+    assert.equal(asset.width, 64); assert.ok(asset.url.startsWith('file:'));
+    assert.equal(backend.overlayFile(meta.id, asset.id), path.join(item.dir, `overlay-${asset.id}.png`));
+    assert.ok(fs.existsSync(backend.overlayFile(meta.id, asset.id)));
+  } finally { clean(item); }
+});

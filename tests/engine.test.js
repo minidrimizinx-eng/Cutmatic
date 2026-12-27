@@ -34,3 +34,14 @@ test('exporta MP4 com cortes e velocidade local, mantendo áudio', async () => {
   assert.ok(fs.statSync(output).size > 10000);
   fs.rmSync(output, { force: true });
 });
+
+test('incorpora imagem animada no MP4 exportado', async () => {
+  const input = path.join(__dirname, '..', 'assets', 'demo.mp4');
+  const image = path.join(__dirname, '..', 'assets', 'icon.png');
+  const output = path.join(os.tmpdir(), `corta-overlay-${Date.now()}.mp4`);
+  await exportVideo(input, output, { duration: 2, width: 1280, height: 720, fps: 30, quality: 'fast', hasAudio: true, cuts: [], overlays: [{ path: image, start: .2, end: 1, size: 20, x: 50, y: 50, animation: 'zoom', animationDuration: .2, opacity: 1 }] });
+  const meta = await probe(output);
+  assert.ok(meta.duration >= 1.8 && meta.duration <= 2.2);
+  assert.ok(fs.statSync(output).size > 10000);
+  fs.rmSync(output, { force: true });
+});

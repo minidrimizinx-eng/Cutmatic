@@ -7,7 +7,7 @@ const { tempDir } = require('./engine');
 const backend = createBackend();
 const root = path.join(__dirname, '..');
 const renderer = path.join(__dirname, 'renderer');
-const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/mp4' };
+const mime = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/mp4' };
 function json(res, data, status = 200) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
 function serve(res, file, req, download = false) {
   if (!file || !fs.existsSync(file)) { res.writeHead(404); return res.end('Não encontrado'); }
@@ -29,6 +29,15 @@ const server = http.createServer(async (req, res) => {
       const name = decodeURIComponent(req.headers['x-filename'] || 'video.mp4').replace(/[\\/]/g, '_');
       const dir = tempDir(), file = path.join(dir, name); await pipeline(req, fs.createWriteStream(file)); return json(res, await backend.import(file, name));
     }
+    if (p === '/api/overlay-asset' && req.method === 'POST') {
+      const dir = tempDir(), temp = path.join(dir, 'asset');
+      try {
+        await pipeline(req, fs.createWriteStream(temp));
+        const result = await backend.addOverlayAsset(url.searchParams.get('video'), temp, url.searchParams.get('name') || 'imagem.png', { width: Number(url.searchParams.get('width')), height: Number(url.searchParams.get('height')) });
+        return json(res, result);
+      } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    }
+    if (p.startsWith('/api/overlay/')) { const parts = p.split('/'); return serve(res, backend.overlayFile(parts[3], parts[4]), req); }
     if (p === '/api/prepare-preview' && req.method === 'POST') { const d = await body(req); return json(res, await backend.preparePreview(d.id)); }
     if (p === '/api/analyze' && req.method === 'POST') { const d = await body(req); return json(res, await backend.analyze(d.id, d.options)); }
     if (p === '/api/thumbnails' && req.method === 'POST') { const d = await body(req); return json(res, await backend.thumbnails(d.id, d.count)); }
@@ -41,7 +50,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/thumb/')) { const parts = p.split('/'); return serve(res, backend.get(parts[3]).thumbnails[Number(parts[4])], req); }
     if (p.startsWith('/assets/')) { const file = path.join(root, p); if (file.startsWith(path.join(root, 'assets') + path.sep)) return serve(res, file, req); }
     if (p === '/' || p === '/index.html') return serve(res, path.join(renderer, 'index.html'), req);
-    if (['/styles.css', '/theme.css', '/app.js', '/icons.js'].includes(p)) return serve(res, path.join(renderer, p.slice(1)), req);
+    if (['/styles.css', '/theme.css', '/overlays.css', '/app.js', '/icons.js', '/overlay-utils.js'].includes(p)) return serve(res, path.join(renderer, p.slice(1)), req);
     res.writeHead(404); res.end('Não encontrado');
   } catch (error) { console.error(error.message); json(res, { error: error.message }, 400); }
 });

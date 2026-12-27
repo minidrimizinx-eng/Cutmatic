@@ -36,7 +36,7 @@ function createBackend({ desktop = false } = {}) {
       id, path: file, name: name || path.basename(file), demo, dir, meta, needsProxy,
       frames: null, waveform: [], cuts: [], thumbnails: [], thumbnailSprite: null,
       thumbnailCount: 0, thumbnailsPromise: null, analysisPromise: null, preview: file,
-      previewPromise: null, previewReady: false
+      previewPromise: null, previewReady: false, overlayAssets: new Map()
     };
     items.set(id, item);
 
@@ -58,6 +58,12 @@ function createBackend({ desktop = false } = {}) {
     return item;
   };
 
+  const getOverlayAsset = (item, id) => {
+    const asset = item.overlayAssets.get(String(id || ''));
+    if (!asset) throw new Error('Imagem do overlay não encontrada. Adicione-a novamente.');
+    return asset;
+  };
+
   const api = {
     async import(file, name, { dir = null } = {}) { return add(file, name, false, dir); },
     async demo() {
@@ -66,6 +72,31 @@ function createBackend({ desktop = false } = {}) {
       if (!fs.existsSync(file)) throw new Error('O vídeo de demonstração não está disponível. Importe um vídeo para começar.');
       return add(file, 'podcast-demo.mp4', true);
     },
+
+    async addOverlayAsset(id, source, name, dimensions = {}) {
+      const item = get(id);
+      let buffer = Buffer.isBuffer(source) ? source : null;
+      if (!buffer && source instanceof ArrayBuffer) buffer = Buffer.from(source);
+      if (!buffer && ArrayBuffer.isView(source)) buffer = Buffer.from(source.buffer, source.byteOffset, source.byteLength);
+      const sourcePath = typeof source === 'string' ? source : null;
+      if (!buffer && !sourcePath) throw new Error('Imagem inválida.');
+      const size = buffer ? buffer.length : fs.statSync(sourcePath).size;
+      if (size > 15 * 1024 * 1024) throw new Error('A imagem deve ter no máximo 15 MB.');
+      const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+      const extension = allowed.has(path.extname(String(name || '')).toLowerCase()) ? path.extname(String(name)).toLowerCase() : '.png';
+      const assetId = crypto.randomUUID();
+      const file = path.join(item.dir, `overlay-${assetId}${extension}`);
+      if (buffer) fs.writeFileSync(file, buffer); else fs.copyFileSync(sourcePath, file);
+      const asset = {
+        id: assetId, file, name: String(name || 'imagem').slice(0, 120),
+        width: Math.max(0, Math.min(10000, Math.round(Number(dimensions.width) || 0))),
+        height: Math.max(0, Math.min(10000, Math.round(Number(dimensions.height) || 0)))
+      };
+      item.overlayAssets.set(assetId, asset);
+      return { id: assetId, name: asset.name, width: asset.width, height: asset.height, url: mediaUrl(file, `/api/overlay/${item.id}/${assetId}`) };
+    },
+
+    overlayFile(videoId, assetId) { return getOverlayAsset(get(videoId), assetId).file; },
 
     async preparePreview(id) {
       const item = get(id);
@@ -90,13 +121,14 @@ function createBackend({ desktop = false } = {}) {
             item.waveform = result.waveform;
             const { frames, waveform, cuts, ...meta } = result;
             item.meta = { ...item.meta, ...meta };
+            item.speechRanges = result.speechRanges || [];
             if (detectSpeech) item.speechChecked = true;
           }).finally(() => { item.analysisPromise = null; });
         }
         await item.analysisPromise;
       }
       item.cuts = item.meta.hasAudio ? analyzeFrames(item.frames, item.meta.duration, defaults(options)) : [];
-      return { cuts: item.cuts, waveform: item.waveform, noAudio: !item.meta.hasAudio, duration: item.meta.duration };
+      return { cuts: item.cuts, waveform: item.waveform, speechRanges: item.speechRanges || [], noAudio: !item.meta.hasAudio, duration: item.meta.duration };
     },
 
     async thumbnails(id, count = 8) {
@@ -160,7 +192,8 @@ function createBackend({ desktop = false } = {}) {
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       const job = { id: jobId, status: 'running', percent: 0, message: 'Preparando exportação…', output: destination, name: path.basename(destination) };
       jobs.set(jobId, job);
-      exportVideo(item.path, destination, { ...options, duration: item.meta.duration, hasAudio: item.meta.hasAudio, onProgress: p => Object.assign(job, p) }).then(result => {
+      const overlays = (Array.isArray(options.overlays) ? options.overlays : []).map(overlay => ({ ...overlay, path: getOverlayAsset(item, overlay.assetId).file }));
+      exportVideo(item.path, destination, { ...options, overlays, duration: item.meta.duration, width: item.meta.width, height: item.meta.height, fps: item.meta.fps, hasAudio: item.meta.hasAudio, onProgress: p => Object.assign(job, p) }).then(result => {
         Object.assign(job, { status: 'done', percent: 100, message: 'Vídeo exportado!', duration: result.duration });
       }).catch(error => { job.status = 'error'; job.message = error.message; });
       return { jobId };
