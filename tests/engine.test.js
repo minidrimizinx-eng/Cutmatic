@@ -1,0 +1,19 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { analyze, exportVideo, probe } = require('../src/engine');
+
+test('exporta MP4 com cortes e velocidade local, mantendo áudio', async () => {
+  const input = path.join(__dirname, '..', 'assets', 'demo.mp4');
+  const output = path.join(os.tmpdir(), `corta-test-${Date.now()}.mp4`);
+  const result = await analyze(input, { silence: true, speech: false, minSilence: .5, padding: .08 });
+  assert.ok(result.cuts.length >= 3);
+  const exported = await exportVideo(input, output, { cuts: result.cuts, duration: result.duration, fast: true, fastRegions: [{ start: 6, end: 8, speed: 1.5 }], quality: 'fast', hasAudio: true });
+  const meta = await probe(output);
+  assert.ok(Math.abs(meta.duration - exported.duration) < .2);
+  assert.equal(meta.width, 1280); assert.equal(meta.height, 720); assert.equal(meta.hasAudio, true);
+  assert.ok(fs.statSync(output).size > 10000);
+  fs.rmSync(output, { force: true });
+});

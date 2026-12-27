@@ -1,0 +1,33 @@
+# Dependências e saídas geradas
+node_modules/
+dist/
+build/
+.cache/
+.npm/
+.pki/
+.arena/
+.local/
+coverage/
+*.log
+
+# Binários grandes: publicar em GitHub Releases, não no Git
+*.exe
+*.zip
+*.7z
+CortaRapido-Windows-Portable.exe
+SHA256SUMS.txt
+
+# Arquivos temporários e credenciais
+.env
+.env.*
+*.key
+*.pem
+*.pub
+id_ed25519*
+preview.png
+image-search/
+assets/demo.wav
+
+# Sistema operacional
+.DS_Store
+Thumbs.db

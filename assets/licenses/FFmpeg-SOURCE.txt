@@ -1,0 +1,8 @@
+FFmpeg 6.1.1 static Windows x64 binary
+
+Binary distribution: https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1
+Binary URL: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz
+FFmpeg source: https://github.com/FFmpeg/FFmpeg/releases/tag/n6.1.1
+Build scripts and dependency versions: https://github.com/eugeneware/ffmpeg-static
+
+The bundled FFmpeg binary is distributed under GPLv3 because it includes GPL components (including x264). The corresponding source code is available from the upstream links above. The FFmpeg GPLv3 license text is included in FFmpeg-GPL3.txt.

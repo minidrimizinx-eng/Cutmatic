@@ -1,0 +1,140 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
+const { FRAME, db, defaults, analyzeFrames, activeCuts, keepSegments, waveformFromFrames } = require('./analysis');
+const { speechScores } = require('./vad');
+
+let ffmpegPath;
+function getFFmpeg() {
+  if (ffmpegPath) return ffmpegPath;
+  const local = process.resourcesPath && path.join(process.resourcesPath, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  if (local && fs.existsSync(local)) ffmpegPath = local;
+  else if (process.env.FFMPEG_PATH && fs.existsSync(process.env.FFMPEG_PATH)) ffmpegPath = process.env.FFMPEG_PATH;
+  else {
+    try { ffmpegPath = require('ffmpeg-static'); } catch (_) {}
+    if (!ffmpegPath) ffmpegPath = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  }
+  return ffmpegPath;
+}
+
+function run(args, { onProgress, signal, collect = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(getFFmpeg(), args, { windowsHide: true, stdio: ['ignore', collect ? 'pipe' : 'ignore', 'pipe'] });
+    let stderr = '', stdout = [];
+    child.stderr.on('data', chunk => {
+      stderr = (stderr + chunk.toString()).slice(-100000);
+      const match = stderr.match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g);
+      if (match && onProgress) {
+        const last = match[match.length - 1].match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/);
+        onProgress(Number(last[1]) * 3600 + Number(last[2]) * 60 + Number(last[3]));
+      }
+    });
+    if (collect) child.stdout.on('data', chunk => stdout.push(chunk));
+    child.on('error', reject);
+    if (signal) signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+    child.on('close', code => code === 0 || (code === 1 && !args.includes('-y') && args.length === 3) ? resolve({ stderr, stdout: Buffer.concat(stdout) }) : reject(new Error(stderr.trim().split('\n').slice(-8).join('\n') || `FFmpeg encerrou com código ${code}`)));
+  });
+}
+
+async function probe(file) {
+  const result = await run(['-hide_banner', '-i', file]);
+  const text = result.stderr;
+  const match = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!match) throw new Error('Não foi possível ler a duração do vídeo. Verifique se o arquivo está corrompido.');
+  const duration = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+  const video = text.match(/Video:\s*([^\n]+)/);
+  const size = video && video[1].match(/(\d{2,5})x(\d{2,5})/);
+  const fps = video && video[1].match(/([\d.]+)\s+fps/);
+  const audio = text.match(/Audio:\s*([^\n]+)/);
+  return { duration, width: size ? Number(size[1]) : 1920, height: size ? Number(size[2]) : 1080, fps: fps ? Number(fps[1]) : 30, hasAudio: !!audio, codec: video ? video[1].split(/[ ,(]/)[0] : 'unknown', size: fs.statSync(file).size };
+}
+
+function pcmFrames(buffer, sampleRate = 16000) {
+  const count = Math.max(1, Math.round(sampleRate * FRAME));
+  const frames = [];
+  let filtered = 0, alpha = (2 * Math.PI * 200) / (sampleRate + 2 * Math.PI * 200);
+  for (let start = 0; start + 1 < buffer.length; start += count * 2) {
+    let sum = 0, bassSum = 0, n = 0;
+    const end = Math.min(start + count * 2, buffer.length - 1);
+    for (let j = start; j < end; j += 2) {
+      const sample = buffer.readInt16LE(j) / 32768;
+      filtered += alpha * (sample - filtered);
+      sum += sample * sample; bassSum += filtered * filtered; n++;
+    }
+    const rms = Math.sqrt(sum / Math.max(1, n)), bass = Math.sqrt(bassSum / Math.max(1, n));
+    frames.push({ rms, db: db(rms), bassDb: db(bass) });
+  }
+  return frames;
+}
+
+async function analyze(file, options = {}, progress = () => {}) {
+  const meta = await probe(file);
+  if (!meta.hasAudio) return { ...meta, cuts: [], waveform: [], frames: [], noAudio: true };
+  progress({ phase: 'audio', percent: 8, message: 'Analisando o áudio…' });
+  const { stdout } = await run(['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { collect: true, onProgress: t => progress({ phase: 'audio', percent: Math.min(65, 8 + Math.round(t / meta.duration * 57)), message: 'Analisando o áudio…' }) });
+  const frames = pcmFrames(stdout);
+  if (options.speech !== false) {
+    progress({ phase: 'speech', percent: 70, message: 'Detectando voz…' });
+    const scores = await speechScores(stdout, 16000, t => progress({ phase: 'speech', percent: Math.min(95, 70 + Math.round(t / meta.duration * 25)), message: 'Detectando voz…' }));
+    if (scores.some(s => s.probability > .55)) {
+      for (let i = 0; i < frames.length; i++) {
+        const time = i * FRAME, candidates = scores.filter(s => s.end > time && s.time < time + FRAME);
+        frames[i].speech = candidates.length ? Math.max(...candidates.map(s => s.probability)) : 0;
+      }
+    }
+  }
+  const cuts = analyzeFrames(frames, meta.duration, defaults(options));
+  progress({ phase: 'done', percent: 100, message: 'Análise concluída.' });
+  return { ...meta, cuts, waveform: waveformFromFrames(frames), frames };
+}
+
+async function thumbnail(file, time, output) {
+  await run(['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(Math.max(0, time)), '-i', file, '-frames:v', '1', '-vf', 'scale=480:270:force_original_aspect_ratio=increase,crop=480:270', '-q:v', '3', output]);
+  return output;
+}
+
+function ffTime(n) { return Math.max(0, n).toFixed(3); }
+
+async function exportVideo(file, output, { cuts = [], manual = [], duration, fast = false, fastRegions = [], quality = 'high', hasAudio = true, onProgress = () => {} } = {}) {
+  const merged = activeCuts(cuts, manual, duration);
+  const segments = keepSegments(duration, merged, fastRegions, fast);
+  if (!segments.length) throw new Error('Todos os trechos foram removidos. Restaure pelo menos um corte antes de exportar.');
+  const args = ['-hide_banner', '-y', '-i', file];
+  const filters = [], video = [], audio = [];
+  const split = segments.length > 1 ? `split=${segments.length}` : 'null';
+  const asplit = segments.length > 1 ? `asplit=${segments.length}` : 'anull';
+  filters.push(`[0:v]${split}${segments.length > 1 ? segments.map((_,i) => `[v${i}]`).join('') : '[v0]'}`);
+  if (hasAudio) filters.push(`[0:a:0]${asplit}${segments.length > 1 ? segments.map((_,i) => `[a${i}]`).join('') : '[a0]'}`);
+  segments.forEach((s, i) => {
+    const speed = Math.max(.5, Math.min(2, Number(s.speed) || 1));
+    filters.push(`[v${i}]trim=start=${ffTime(s.start)}:end=${ffTime(s.end)},setpts=(PTS-STARTPTS)${speed !== 1 ? `/${speed}` : ''}[vc${i}]`);
+    video.push(`[vc${i}]`);
+    if (hasAudio) {
+      filters.push(`[a${i}]atrim=start=${ffTime(s.start)}:end=${ffTime(s.end)},asetpts=PTS-STARTPTS${speed !== 1 ? `,atempo=${speed}` : ''}[ac${i}]`);
+      audio.push(`[ac${i}]`);
+    }
+  });
+  if (segments.length > 1) filters.push(`${segments.map((_,i) => `${video[i]}${hasAudio ? audio[i] : ''}`).join('')}concat=n=${segments.length}:v=1:a=${hasAudio ? 1 : 0}[outv]${hasAudio ? '[outa]' : ''}`);
+  else filters.push(`${video[0]}null[outv]`);
+  if (segments.length === 1 && hasAudio) filters.push(`${audio[0]}anull[outa]`);
+  args.push('-filter_complex', filters.join(';'), '-map', '[outv]');
+  if (hasAudio) args.push('-map', '[outa]');
+  else args.push('-an');
+  args.push('-c:v', 'libx264', '-preset', quality === 'fast' ? 'veryfast' : 'medium', '-crf', quality === 'fast' ? '23' : '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+  if (hasAudio) args.push('-c:a', 'aac', '-b:a', '192k');
+  args.push(output);
+  const total = segments.reduce((n,s) => n + (s.end - s.start) / s.speed, 0);
+  await run(args, { onProgress: t => onProgress({ percent: Math.min(99, Math.round(t / total * 100)), message: 'Exportando seu vídeo…' }) });
+  onProgress({ percent: 100, message: 'Vídeo exportado!' });
+  return { output, duration: total };
+}
+
+function tempDir() {
+  const dir = path.join(os.tmpdir(), 'corta-rapido', crypto.randomUUID());
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+module.exports = { getFFmpeg, probe, analyze, thumbnail, exportVideo, tempDir, pcmFrames };
