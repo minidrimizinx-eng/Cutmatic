@@ -3,7 +3,16 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { analyze, exportVideo, probe } = require('../src/engine');
+const { analyze, exportVideo, probe, thumbnailSprite } = require('../src/engine');
+
+test('gera um sprite leve para as miniaturas da timeline', async () => {
+  const input = path.join(__dirname, '..', 'assets', 'demo.mp4');
+  const output = path.join(os.tmpdir(), `corta-sprite-${Date.now()}.jpg`);
+  const meta = await probe(input);
+  await thumbnailSprite(input, meta.duration, 8, output);
+  assert.ok(fs.statSync(output).size > 1000);
+  fs.rmSync(output, { force: true });
+});
 
 test('exporta MP4 com cortes e velocidade local, mantendo áudio', async () => {
   const input = path.join(__dirname, '..', 'assets', 'demo.mp4');

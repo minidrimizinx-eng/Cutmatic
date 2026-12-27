@@ -37,4 +37,5 @@ test('velocidade afeta somente a seleção e respeita cortes', () => {
 test('waveform tem tamanho fixo e trata áudio vazio', () => {
   assert.equal(waveformFromFrames(frames(10), 220).length, 220);
   assert.equal(waveformFromFrames([], 220).length, 220);
+  assert.equal(waveformFromFrames([{ rms: .1, peak: .8 }], 1)[0], .8);
 });

@@ -36,6 +36,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/download/')) return serve(res, backend.output(p.split('/').pop()), req, true);
     if (p.startsWith('/api/media/')) return serve(res, backend.get(p.split('/').pop()).preview, req);
     if (p.startsWith('/api/poster/')) return serve(res, backend.get(p.split('/').pop()).poster, req);
+    if (p.startsWith('/api/thumb-sprite/')) return serve(res, backend.get(p.split('/')[3]).thumbnailSprite, req);
     if (p.startsWith('/api/thumb/')) { const parts = p.split('/'); return serve(res, backend.get(parts[3]).thumbnails[Number(parts[4])], req); }
     if (p.startsWith('/assets/')) { const file = path.join(root, p); if (file.startsWith(path.join(root, 'assets') + path.sep)) return serve(res, file, req); }
     if (p === '/' || p === '/index.html') return serve(res, path.join(renderer, 'index.html'), req);

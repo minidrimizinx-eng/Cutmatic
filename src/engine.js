@@ -56,15 +56,15 @@ function pcmFrames(buffer, sampleRate = 16000) {
   const frames = [];
   let filtered = 0, alpha = (2 * Math.PI * 200) / (sampleRate + 2 * Math.PI * 200);
   for (let start = 0; start + 1 < buffer.length; start += count * 2) {
-    let sum = 0, bassSum = 0, n = 0;
+    let sum = 0, bassSum = 0, peak = 0, n = 0;
     const end = Math.min(start + count * 2, buffer.length - 1);
     for (let j = start; j < end; j += 2) {
       const sample = buffer.readInt16LE(j) / 32768;
       filtered += alpha * (sample - filtered);
-      sum += sample * sample; bassSum += filtered * filtered; n++;
+      sum += sample * sample; bassSum += filtered * filtered; peak = Math.max(peak, Math.abs(sample)); n++;
     }
     const rms = Math.sqrt(sum / Math.max(1, n)), bass = Math.sqrt(bassSum / Math.max(1, n));
-    frames.push({ rms, db: db(rms), bassDb: db(bass) });
+    frames.push({ rms, peak, db: db(rms), bassDb: db(bass) });
   }
   return frames;
 }
@@ -79,19 +79,32 @@ async function analyze(file, options = {}, progress = () => {}) {
     progress({ phase: 'speech', percent: 70, message: 'Detectando voz…' });
     const scores = await speechScores(stdout, 16000, t => progress({ phase: 'speech', percent: Math.min(95, 70 + Math.round(t / meta.duration * 25)), message: 'Detectando voz…' }));
     if (scores.some(s => s.probability > .55)) {
+      let scoreIndex = 0;
       for (let i = 0; i < frames.length; i++) {
-        const time = i * FRAME, candidates = scores.filter(s => s.end > time && s.time < time + FRAME);
-        frames[i].speech = candidates.length ? Math.max(...candidates.map(s => s.probability)) : 0;
+        const time = i * FRAME;
+        while (scoreIndex < scores.length && scores[scoreIndex].end <= time) scoreIndex++;
+        let probability = 0;
+        for (let j = scoreIndex; j < scores.length && scores[j].time < time + FRAME; j++) probability = Math.max(probability, scores[j].probability);
+        frames[i].speech = probability;
       }
     }
   }
   const cuts = analyzeFrames(frames, meta.duration, defaults(options));
   progress({ phase: 'done', percent: 100, message: 'Análise concluída.' });
-  return { ...meta, cuts, waveform: waveformFromFrames(frames), frames };
+  return { ...meta, cuts, waveform: waveformFromFrames(frames, 320), frames };
 }
 
 async function thumbnail(file, time, output) {
   await run(['-hide_banner', '-loglevel', 'error', '-y', '-ss', String(Math.max(0, time)), '-i', file, '-frames:v', '1', '-vf', 'scale=480:270:force_original_aspect_ratio=increase,crop=480:270', '-q:v', '3', output]);
+  return output;
+}
+
+async function thumbnailSprite(file, duration, count, output) {
+  const total = Math.max(.001, Number(duration) || .001);
+  const amount = Math.max(1, Math.min(16, Math.round(Number(count) || 8)));
+  const start = Math.min(total * .35 / amount, Math.max(0, total - .001));
+  const filter = `fps=fps=${amount / total}:start_time=${start}:round=near,scale=320:180:force_original_aspect_ratio=increase,crop=320:180,tile=${amount}x1:nb_frames=${amount}`;
+  await run(['-hide_banner', '-loglevel', 'error', '-y', '-threads', '1', '-i', file, '-vf', filter, '-threads', '1', '-frames:v', '1', '-q:v', '3', output]);
   return output;
 }
 
@@ -122,7 +135,7 @@ async function exportVideo(file, output, { cuts = [], manual = [], duration, fas
   args.push('-filter_complex', filters.join(';'), '-map', '[outv]');
   if (hasAudio) args.push('-map', '[outa]');
   else args.push('-an');
-  args.push('-c:v', 'libx264', '-preset', quality === 'fast' ? 'veryfast' : 'medium', '-crf', quality === 'fast' ? '23' : '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
+  args.push('-c:v', 'libx264', '-preset', quality === 'fast' ? 'veryfast' : 'fast', '-crf', quality === 'fast' ? '23' : '19', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
   if (hasAudio) args.push('-c:a', 'aac', '-b:a', '192k');
   args.push(output);
   const total = segments.reduce((n,s) => n + (s.end - s.start) / s.speed, 0);
@@ -137,4 +150,4 @@ function tempDir() {
   return dir;
 }
 
-module.exports = { getFFmpeg, probe, analyze, thumbnail, exportVideo, tempDir, pcmFrames };
+module.exports = { getFFmpeg, probe, analyze, thumbnail, thumbnailSprite, exportVideo, tempDir, pcmFrames };

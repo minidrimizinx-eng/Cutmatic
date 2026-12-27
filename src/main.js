@@ -8,7 +8,7 @@ const { createBackend } = require('./backend');
 app.setPath('userData', path.join(os.tmpdir(), 'corta-rapido-profile'));
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
 protocol.registerSchemesAsPrivileged([{ scheme: 'corta-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
-const backend = createBackend();
+const backend = createBackend({ desktop: true });
 let window;
 
 
@@ -23,7 +23,7 @@ app.whenReady().then(() => {
     try {
       const parts = new URL(request.url).pathname.split('/').filter(Boolean);
       const item = backend.get(parts[1]);
-      const file = parts[0] === 'poster' ? item.poster : parts[0] === 'thumb' ? item.thumbnails[Number(parts[2])] : item.preview;
+      const file = parts[0] === 'poster' ? item.poster : parts[0] === 'thumb' ? item.thumbnails[Number(parts[2])] : parts[0] === 'sprite' ? item.thumbnailSprite : item.preview;
       if (!file || !fs.existsSync(file)) return callback({ error: -6 });
       callback({ path: file });
     } catch (error) { console.error('Media protocol:', error.message); callback({ error: -6 }); }

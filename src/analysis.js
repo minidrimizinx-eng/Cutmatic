@@ -42,13 +42,13 @@ function analyzeFrames(frames, duration, options = {}) {
     return fast ? Math.min(opt.minSilence, opt.fastMin) : opt.minSilence;
   }, 'silence');
   if (opt.fade) detect((f, i) => {
-    const previous = frames.slice(Math.max(0, i - 10), Math.max(0, i - 2));
-    const peak = Math.max(-100, ...previous.map(x => x.db));
+    let peak = -100;
+    for (let j = Math.max(0, i - 10); j < Math.max(0, i - 2); j++) peak = Math.max(peak, frames[j].db);
     return f.db <= opt.fadeThreshold && f.db > opt.threshold && peak >= opt.fadeThreshold + 6;
   }, () => opt.fadeMin, 'fade');
   if (opt.bass) detect((f, i) => {
-    const previous = frames.slice(Math.max(0, i - 13), Math.max(0, i - 3));
-    const peak = Math.max(-100, ...previous.map(x => x.bassDb));
+    let peak = -100;
+    for (let j = Math.max(0, i - 13); j < Math.max(0, i - 3); j++) peak = Math.max(peak, frames[j].bassDb);
     return f.db > opt.threshold && f.bassDb <= opt.bassThreshold && peak >= opt.bassThreshold + 9;
   }, () => opt.bassMin, 'bass');
   for (const r of runs) r.padding = opt.fast && inRegions((r.start + r.end) / 2, opt.fastRegions) ? 0 : opt.padding;
@@ -113,9 +113,11 @@ function outputDuration(duration, cuts, fastRegions = [], fast = false) {
 function waveformFromFrames(frames, count = 220) {
   if (!frames.length) return Array.from({length: count}, () => .04);
   return Array.from({length: count}, (_, i) => {
-    const a = Math.floor(i * frames.length / count), b = Math.max(a + 1, Math.floor((i + 1) * frames.length / count));
-    const values = frames.slice(a, b).map(f => f.rms);
-    return values.length ? Math.max(...values) : 0;
+    const a = Math.min(frames.length - 1, Math.floor(i * frames.length / count));
+    const b = Math.min(frames.length, Math.max(a + 1, Math.floor((i + 1) * frames.length / count)));
+    let peak = 0;
+    for (let j = a; j < b; j++) peak = Math.max(peak, frames[j].peak ?? frames[j].rms ?? 0);
+    return peak;
   });
 }
 
