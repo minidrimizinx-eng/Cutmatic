@@ -349,3 +349,11 @@ body.theme-light .overlay-appearance[open] summary{border-color:#dfe5ec}
 body.theme-light .overlay-sliders output{color:#233043}
 body.theme-light .cut-row.overlay-adjusted{border-color:#b8a9e8}
 body.theme-light .cut-region.held{border-color:#7c6bd9;background:repeating-linear-gradient(135deg,#7c6bd918 0,#7c6bd918 3px,#7c6bd908 3px,#7c6bd908 7px)}
+body.theme-light .image-track{background:#f1f5f9;border-color:#cbd5e1}
+body.theme-light .image-track.drop-hover{border-color:#7c6bd9;background:#7c6bd914}
+body.theme-light .image-track .lane-hint{color:#94a3b8}
+body.theme-light .image-clip{background:#ede9fe;border-color:#7c6bd9}
+body.theme-light .image-clip .clip-label{color:#4c1d95}
+body.theme-light .image-track-label{color:#475569}
+body.theme-light .add-track{background:#f8fafc;border-color:#cbd5e1;color:#64748b}
+body.theme-light .add-track:hover{color:#233043;border-color:#7c6bd9}

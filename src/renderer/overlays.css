@@ -92,3 +92,37 @@
 .overlay-active-field{margin-top:14px;padding-top:0!important}
 .overlay-appearance summary::marker{color:var(--orange)}
 @media(max-width:680px){.overlay-timing-actions{flex-direction:column;align-items:stretch}.overlay-timing-actions .button{width:100%}}
+
+/* Faixas de imagem (camadas) na linha do tempo */
+#image-tracks{display:flex;flex-direction:column;gap:5px;padding:2px 0 6px}
+.image-track{position:relative;height:34px;flex-shrink:0;border:1px dashed #3a3b46;border-radius:6px;background:#1a1b22;overflow:hidden}
+.image-track.drop-hover{border-color:var(--purple);background:#b39aff14}
+.image-track.track-hidden{opacity:.45}
+.image-track .lane-hint{position:absolute;inset:0;display:grid;place-items:center;font-size:9px;color:#656875;pointer-events:none;text-align:center;padding:0 6px}
+.image-clip{position:absolute;top:2px;bottom:2px;min-width:14px;display:flex;align-items:center;gap:4px;padding:0 4px;background:#2b253b;border:1px solid var(--purple);border-radius:5px;overflow:hidden;cursor:grab;z-index:2}
+.image-clip:active{cursor:grabbing}
+.image-clip img{height:100%;width:18px;object-fit:contain;pointer-events:none}
+.image-clip b{font-size:12px;line-height:1;pointer-events:none}
+.image-clip .clip-label{flex:1;min-width:0;font-size:8px;font-weight:600;color:#e2d7ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.image-clip.locked{border-style:dashed;cursor:default}
+.clip-edge{position:absolute;top:0;bottom:0;width:6px;background:transparent}
+.clip-edge.left{left:0;cursor:ew-resize}
+.clip-edge.right{right:0;cursor:ew-resize}
+.track-labels-extra{display:flex;flex-direction:column;gap:5px;padding:2px 0 6px}
+.image-track-label{display:flex;align-items:center;gap:1px;height:34px;color:#aaa}
+.image-track-label .track-name{flex:1;min-width:0;font-size:9px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:text}
+.image-track-label.track-hidden{opacity:.5}
+.image-track-label .icon-button{width:20px;height:20px}
+.image-track-label .icon-button svg{width:11px;height:11px}
+.add-track{display:flex;align-items:center;justify-content:center;gap:4px;margin-top:2px;padding:5px 4px;font-size:8px;font-weight:650;color:#a3a5b0;background:#1d1e25;border:1px dashed #34353f;border-radius:6px}
+.add-track:hover{color:#f4f4f7;border-color:var(--purple)}
+.cut-edge{position:absolute;top:0;bottom:0;width:6px;background:transparent}
+.cut-edge.left{left:0;cursor:ew-resize}
+.cut-edge.right{right:0;cursor:ew-resize}
+.track-cuts .cut-region{pointer-events:auto;cursor:grab}
+.track-cuts .cut-region:active{cursor:grabbing}
+.track-cuts .cut-region.held{pointer-events:none}
+#timeline-tracks.panning{cursor:grab}
+#timeline-tracks.panning:active{cursor:grabbing}
+.timeline-viewport{overflow-y:auto}
+.timeline-inner{height:auto;min-height:170px}

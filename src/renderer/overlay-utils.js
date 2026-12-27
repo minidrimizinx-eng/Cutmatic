@@ -49,20 +49,28 @@
     return merged;
   }
 
+  // `speechAll` replicates the image on every detected speech range; each
+  // interval stays bounded by its own range and by the configured duration.
+  function allSpeechIntervals(overlay, speechRanges, videoDuration) {
+    return (Array.isArray(speechRanges) ? speechRanges : [])
+      .map((_, index) => speechInterval({ ...overlay, speechSegment: index }, speechRanges, videoDuration))
+      .filter(Boolean);
+  }
+
   // All trigger modes produce intervals in the original video timeline. `both`
   // keeps the two user-selected triggers: the manual phrase time and the chosen
-  // detected-speech range. No speech is transcribed or inferred here.
+  // detected-speech range(s). No speech is transcribed or inferred here.
   function overlayIntervals(overlay, speechRanges = [], videoDuration = Infinity) {
     if (!overlay || overlay.enabled === false) return [];
     const trigger = ['manual', 'speech', 'both'].includes(overlay.trigger) ? overlay.trigger : 'manual';
-    if (trigger === 'speech') {
-      const interval = speechInterval(overlay, speechRanges, videoDuration);
-      return interval ? [interval] : [];
+    if (trigger === 'manual') {
+      const manual = manualInterval(overlay, videoDuration);
+      return manual ? [manual] : [];
     }
+    const speech = overlay.speechAll ? allSpeechIntervals(overlay, speechRanges, videoDuration) : [speechInterval(overlay, speechRanges, videoDuration)].filter(Boolean);
+    if (trigger === 'speech') return mergeIntervals(speech);
     const manual = manualInterval(overlay, videoDuration);
-    if (trigger === 'manual') return manual ? [manual] : [];
-    const speech = speechInterval(overlay, speechRanges, videoDuration);
-    return mergeIntervals([manual, speech].filter(Boolean));
+    return mergeIntervals([manual, ...speech].filter(Boolean));
   }
 
   // Kept as a compatibility helper for callers that need the first interval.
@@ -102,6 +110,16 @@
     return result;
   }
 
+  // Layer order for preview and export. `tracks` is stored top lane first, so
+  // the bottom-to-top compositing order reverses it. Hidden lanes are skipped
+  // entirely; overlays without a valid track stay on top so nothing disappears.
+  function orderedOverlays(overlays = [], tracks = []) {
+    const known = new Set(tracks.map(track => track && track.id));
+    const visible = [...tracks].filter(track => track && !track.hidden);
+    const bottomToTop = visible.reverse().flatMap(track => overlays.filter(overlay => overlay && overlay.trackId === track.id));
+    return bottomToTop.concat(overlays.filter(overlay => overlay && (!overlay.trackId || !known.has(overlay.trackId))));
+  }
+
   // Convert an original-timeline interval to the concatenated output timeline.
   // This is the single source of truth used by the MP4 exporter after cuts and
   // speed changes have been applied.
@@ -122,5 +140,5 @@
     return mapped;
   }
 
-  return { clamp, overlaps, overlayIntervals, overlayInterval, activeOverlays, applyOverlayCutBehavior, mapIntervalToSegments, mergeIntervals };
+  return { clamp, overlaps, manualInterval, overlayIntervals, overlayInterval, activeOverlays, applyOverlayCutBehavior, mapIntervalToSegments, mergeIntervals, orderedOverlays };
 });

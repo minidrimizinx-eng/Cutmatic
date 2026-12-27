@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { overlayInterval, overlayIntervals, activeOverlays, applyOverlayCutBehavior, mapIntervalToSegments } = require('../src/renderer/overlay-utils');
+const { overlayInterval, overlayIntervals, activeOverlays, applyOverlayCutBehavior, mapIntervalToSegments, orderedOverlays } = require('../src/renderer/overlay-utils');
 const { speechRangesFromFrames, FRAME } = require('../src/analysis');
 
 const speech = [{ start: 2, end: 4 }, { start: 7, end: 9 }];
@@ -45,6 +45,25 @@ test('limita a fala ao trecho detectado sem alterar a duração manual', () => {
   assert.deepEqual(overlayIntervals({ ...overlay, speechDuration: 1 }, speech, 20), [{ start: 1, end: 2 }, { start: 7, end: 8 }]);
   assert.deepEqual(overlayIntervals({ trigger: 'speech', speechSegment: 1, duration: 10 }, speech, 20), [{ start: 7, end: 9 }]);
   assert.deepEqual(overlayIntervals({ trigger: 'both', start: 1, duration: 1, speechSegment: 1, speechDuration: null }, speech, 20), [{ start: 1, end: 2 }, { start: 7, end: 9 }]);
+});
+
+test('replica a imagem em todos os trechos de fala quando ativado', () => {
+  const overlay = { trigger: 'speech', speechSegment: 0, speechAll: true, speechDuration: 1 };
+  assert.deepEqual(overlayIntervals(overlay, speech, 20), [{ start: 2, end: 3 }, { start: 7, end: 8 }]);
+  assert.deepEqual(overlayIntervals({ ...overlay, speechDuration: null }, speech, 20), [{ start: 2, end: 4 }, { start: 7, end: 9 }]);
+  const both = { trigger: 'both', start: 1, duration: 1, speechSegment: 0, speechAll: true, speechDuration: 1 };
+  assert.deepEqual(overlayIntervals(both, speech, 20), [{ start: 1, end: 3 }, { start: 7, end: 8 }]);
+  assert.deepEqual(overlayIntervals({ ...overlay, enabled: false }, speech, 20), []);
+});
+
+test('ordena overlays por camada para prévia e exportação', () => {
+  // Faixas ficam na ordem visual (topo primeiro); a composição vai de baixo
+  // para cima, então a faixa de baixo é desenhada antes e a de cima por último.
+  const tracks = [{ id: 'a' }, { id: 'b', hidden: false }];
+  const overlays = [{ id: 'o2', trackId: 'b' }, { id: 'o1', trackId: 'a' }, { id: 'o3' }];
+  assert.deepEqual(orderedOverlays(overlays, tracks).map(o => o.id), ['o2', 'o1', 'o3']);
+  assert.deepEqual(orderedOverlays(overlays, [{ id: 'a' }, { id: 'b', hidden: true }]).map(o => o.id), ['o1', 'o3']);
+  assert.deepEqual(orderedOverlays([], tracks), []);
 });
 
 test('converte intervalos para o tempo final depois de cortes e acelerações', () => {
